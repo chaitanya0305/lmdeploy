@@ -44,7 +44,9 @@ from lmdeploy.pytorch.strategies.base.model_agent import ExtraInputs, ExtraOutpu
 from lmdeploy.pytorch.utils import get_gpu_memory, monkey_patch_hf_modules_cache, wait_for_async_tasks
 from lmdeploy.pytorch.weight_loader.model_weight_loader import (
     ModelWeightLoader,
+    finalize_ct_weights,
     load_model_weights,
+    new_ct_normalize_state,
     normalize_ct_weights,
     process_weights_after_loading,
 )
@@ -467,6 +469,8 @@ class BaseModelAgent:
         self._update_params_ipc_tensor: torch.Tensor | None = None
         self._update_params_ipc_event: torch.cuda.Event | None = None
         self._checkpoint_engine_zmq_ctx: Any = None
+        # ct staging across one update transaction (buckets until finished)
+        self._ct_normalize_state: dict | None = None
 
         # disaggregated weight-update process groups, keyed by group_name
         self._model_update_group: dict[str, dist.ProcessGroup] = {}
@@ -1941,7 +1945,76 @@ class BaseModelAgent:
         """Route HF-named update tensors before model-specific renaming."""
         return self.spec_agent.split_updated_weights(weights)
 
-15: @both
+    def _rl_store_versioning_enabled(self) -> bool:
+        transfer = self.cache_config.kv_transfer_config
+        return (transfer is not None and transfer.kv_connector == 'MooncakeStoreConnector'
+                and transfer.kv_connector_extra_config.get('rl_weight_versioning', False))
+
+    def _check_rl_store_weights_update(self):
+        """Reject writes before a drained Store worker has released its
+        caches."""
+        if self._rl_store_versioning_enabled() and self.kv_connector is not None:
+            raise RuntimeError('RL Mooncake Store weight updates require sleep before updating weights')
+
+    def _advance_rl_store_weight_version(self, reason: str = 'weights', version: str | None = None,
+                                         local_error: str | None = None) -> None:
+        """Publish only if every rank finalized successfully and agreed on the
+        version."""
+        if not self._rl_store_versioning_enabled():
+            return
+        if local_error is None:
+            self._check_rl_store_weights_update()
+        transfer = self.cache_config.kv_transfer_config
+        shared = transfer.kv_connector_extra_config.get('rl_share_across_engines', False)
+        if reason == 'weights':
+            vote = (version, local_error)
+            votes = [vote] * self.dist_config.world_size
+            if self.dist_config.world_size > 1:
+                dist.all_gather_object(votes, vote, group=self.dist_ctx.cpu_group)
+            for rank, (_, error) in enumerate(votes):
+                if error is not None:
+                    raise RuntimeError(f'RL Store weight update failed on rank {rank}: {error}')
+            versions = [v for v, _ in votes]
+            # Include None in consensus so every rank takes the same commit path.
+            if any(value != versions[0] for value in versions):
+                raise ValueError('RL Store final weight versions disagree within the engine')
+            version = versions[0]
+            if version is not None and (not isinstance(version, str) or not version):
+                raise ValueError('RL Store weight_version must be a non-empty string or None')
+        if reason != 'weights' or version is None:
+            # Sleep and unversioned updates use a fresh engine-private generation.
+            values = [uuid4().hex if self.dist_ctx.rank == 0 else None]
+            if self.dist_config.world_size > 1:
+                dist.broadcast_object_list(values, src=0, group=self.dist_ctx.cpu_group)
+            version = values[0]
+        transfer.kv_connector_extra_config['weight_version'] = version
+        self._rl_store_needs_shared_commit = bool(shared and reason == 'sleep')
+        logger.info('RL Mooncake Store namespace invalidated: reason=%s version=%s', reason, version)
+
+    def _ct_normalize(self):
+        """Whether weight streams of this model carry group-128 ct keys.
+
+        Group-128 dense ct checkpoints normalize to the canonical AWQ layout at load time; group-32 packed ct keys (MoE
+        experts) are consumed raw and must pass through untouched.
+        """
+        quant_config = self.model_config.quant_config
+        return (getattr(quant_config, 'quant_method', None) == 'compressed-tensors'
+                and getattr(quant_config, 'group_size', None) == 128)
+
+    def _renamed_update_weights(self, weights, target):
+        """Rename one update stream for ``target``, translating ct keys."""
+        renamed = ModelWeightLoader._rename_weights_iterator(weights, target)
+        if self._ct_normalize():
+            # One staging state spans the whole update transaction: a module
+            # may arrive split across buckets. Tensors handed to the
+            # normalizer own their storage, so reused IPC buffers cannot
+            # corrupt staged data. _finalize_updated_weights validates the
+            # leftovers and resets the state when the update finishes.
+            if self._ct_normalize_state is None:
+                self._ct_normalize_state = new_ct_normalize_state()
+            renamed = normalize_ct_weights(renamed, self._ct_normalize_state)
+        return list(renamed)
+
     def _load_updated_weight_bucket(self, weights: list[tuple[str, torch.Tensor]], op_name: str):
         """Load one externally supplied bucket into the target and draft
         models.
@@ -1967,6 +2040,11 @@ class BaseModelAgent:
 
     def _finalize_updated_weights(self):
         """Finalize module-specific weights and invalidate captured graphs."""
+        # An update transaction that ends with a staged-but-incomplete module
+        # is a corrupt bucket sequence: raise instead of leaving state behind.
+        if self._ct_normalize_state is not None:
+            finalize_ct_weights(self._ct_normalize_state)
+            self._ct_normalize_state = None
         model = self.patched_model.get_model() if self.patched_model is not None else None
         spec_model = self.spec_agent.get_model()
         for target in filter(None, [model, spec_model]):
