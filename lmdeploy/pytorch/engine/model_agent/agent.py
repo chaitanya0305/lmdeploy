@@ -45,6 +45,7 @@ from lmdeploy.pytorch.utils import get_gpu_memory, monkey_patch_hf_modules_cache
 from lmdeploy.pytorch.weight_loader.model_weight_loader import (
     ModelWeightLoader,
     load_model_weights,
+    normalize_ct_weights,
     process_weights_after_loading,
 )
 from lmdeploy.serve.openai.protocol import (
@@ -1633,7 +1634,10 @@ class BaseModelAgent:
         patched_model = build_patched_model(self.model_config, device=device, build_model_ctx=build_model_ctx)
         logger.debug(msg_with_rank(rank, 'loading weights.'))
         if not self.misc_config.empty_init:
-            load_model_weights(patched_model, model_path, device=device)
+            quant_config = self.model_config.quant_config
+            normalize_ct = (getattr(quant_config, 'quant_method', None) == 'compressed-tensors'
+                            and getattr(quant_config, 'group_size', None) == 128)
+            load_model_weights(patched_model, model_path, device=device, normalize_ct=normalize_ct)
         if adapters is not None:
             logger.debug(msg_with_rank(rank, 'loading adapters.'))
             add_adapters(patched_model, adapters, dtype=self.model_config.dtype, device=device)
@@ -1937,52 +1941,7 @@ class BaseModelAgent:
         """Route HF-named update tensors before model-specific renaming."""
         return self.spec_agent.split_updated_weights(weights)
 
-    def _rl_store_versioning_enabled(self) -> bool:
-        transfer = self.cache_config.kv_transfer_config
-        return (transfer is not None and transfer.kv_connector == 'MooncakeStoreConnector'
-                and transfer.kv_connector_extra_config.get('rl_weight_versioning', False))
-
-    def _check_rl_store_weights_update(self):
-        """Reject writes before a drained Store worker has released its
-        caches."""
-        if self._rl_store_versioning_enabled() and self.kv_connector is not None:
-            raise RuntimeError('RL Mooncake Store weight updates require sleep before updating weights')
-
-    def _advance_rl_store_weight_version(self, reason: str = 'weights', version: str | None = None,
-                                         local_error: str | None = None) -> None:
-        """Publish only if every rank finalized successfully and agreed on the
-        version."""
-        if not self._rl_store_versioning_enabled():
-            return
-        if local_error is None:
-            self._check_rl_store_weights_update()
-        transfer = self.cache_config.kv_transfer_config
-        shared = transfer.kv_connector_extra_config.get('rl_share_across_engines', False)
-        if reason == 'weights':
-            vote = (version, local_error)
-            votes = [vote] * self.dist_config.world_size
-            if self.dist_config.world_size > 1:
-                dist.all_gather_object(votes, vote, group=self.dist_ctx.cpu_group)
-            for rank, (_, error) in enumerate(votes):
-                if error is not None:
-                    raise RuntimeError(f'RL Store weight update failed on rank {rank}: {error}')
-            versions = [v for v, _ in votes]
-            # Include None in consensus so every rank takes the same commit path.
-            if any(value != versions[0] for value in versions):
-                raise ValueError('RL Store final weight versions disagree within the engine')
-            version = versions[0]
-            if version is not None and (not isinstance(version, str) or not version):
-                raise ValueError('RL Store weight_version must be a non-empty string or None')
-        if reason != 'weights' or version is None:
-            # Sleep and unversioned updates use a fresh engine-private generation.
-            values = [uuid4().hex if self.dist_ctx.rank == 0 else None]
-            if self.dist_config.world_size > 1:
-                dist.broadcast_object_list(values, src=0, group=self.dist_ctx.cpu_group)
-            version = values[0]
-        transfer.kv_connector_extra_config['weight_version'] = version
-        self._rl_store_needs_shared_commit = bool(shared and reason == 'sleep')
-        logger.info('RL Mooncake Store namespace invalidated: reason=%s version=%s', reason, version)
-
+15: @both
     def _load_updated_weight_bucket(self, weights: list[tuple[str, torch.Tensor]], op_name: str):
         """Load one externally supplied bucket into the target and draft
         models.
@@ -2001,7 +1960,7 @@ class BaseModelAgent:
                                             (spec_model, draft_weights, 'draft')]:
             if target is None or not target_weights:
                 continue
-            renamed = list(ModelWeightLoader._rename_weights_iterator(target_weights, target))
+            renamed = self._renamed_update_weights(target_weights, target)
             logger.info(f'{op_name}: {tag}_num_tensors={len(renamed)}')
             with torch.inference_mode():
                 target.load_weights(iter(renamed))
@@ -2187,7 +2146,7 @@ class BaseModelAgent:
                 if m is None or not w:
                     continue
 
-                w = list(ModelWeightLoader._rename_weights_iterator(w, m))
+                w = self._renamed_update_weights(w, m)
                 logger.debug(f'Update_params: {tag}_num_tensors={len(w)}')
                 m.load_weights(iter(w))
 
