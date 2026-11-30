@@ -381,7 +381,7 @@ class DeepseekV2BMM(nn.Module):
 class DeepseekV2Attention(nn.Module):
     """Deepseekv2 attention."""
 
-    def __init__(self, config: Any, dtype: torch.dtype = None, device: torch.device = None):
+    def __init__(self, config: Any, dtype: torch.dtype = None, device: torch.device = None, prefix: str = ''):
         super().__init__()
         quantization_config = getattr(config, 'quantization_config', None)
         self.q_lora_rank = config.q_lora_rank
@@ -405,6 +405,7 @@ class DeepseekV2Attention(nn.Module):
                 device=device,
                 is_tp=True,
                 quant_config=quantization_config,
+                prefix=add_prefix('q_proj', prefix),
             )
         else:
             self.q_a_proj = build_colwise_linear(
@@ -415,6 +416,7 @@ class DeepseekV2Attention(nn.Module):
                 device=device,
                 is_tp=False,
                 quant_config=quantization_config,
+                prefix=add_prefix('q_a_proj', prefix),
             )
             self.q_a_layernorm = RMSNorm(config.q_lora_rank,
                                          1e-6,
@@ -429,6 +431,7 @@ class DeepseekV2Attention(nn.Module):
                 device=device,
                 is_tp=True,
                 quant_config=quantization_config,
+                prefix=add_prefix('q_b_proj', prefix),
             )
 
         self.kv_a_proj_with_mqa = build_colwise_linear(
@@ -439,6 +442,7 @@ class DeepseekV2Attention(nn.Module):
             device=device,
             is_tp=False,
             quant_config=quantization_config,
+            prefix=add_prefix('kv_a_proj_with_mqa', prefix),
         )
         self.kv_a_layernorm = RMSNorm(config.kv_lora_rank,
                                       1e-6,
@@ -455,6 +459,7 @@ class DeepseekV2Attention(nn.Module):
             quant_config=quantization_config,
             # MLA absorption reads the weight device-side; keep torch copies.
             cpu_resident=False,
+            prefix=add_prefix('kv_b_proj', prefix),
         )
         self.kc = DeepseekV2BMM(self.num_heads,
                                 config.qk_nope_head_dim,
@@ -491,6 +496,7 @@ class DeepseekV2Attention(nn.Module):
             device=device,
             is_tp=True,
             quant_config=quantization_config,
+            prefix=add_prefix('o_proj', prefix),
         )
 
     def process_weights_after_loading(self):
@@ -906,16 +912,23 @@ class DeepseekV2DecoderLayer(nn.Module):
 
         # build attention layer
         if getattr(config, 'use_mla', True):
-            self.self_attn = DeepseekV2Attention(config, dtype=dtype, device=device)
+            self.self_attn = DeepseekV2Attention(config,
+                                                 dtype=dtype,
+                                                 device=device,
+                                                 prefix=f'model.layers.{layer_idx}.self_attn')
         else:
             # deepseek-vl2-tiny uses MHA LlamaAttention structure
             from lmdeploy.pytorch.models.llama import LlamaAttention
-            self.self_attn = LlamaAttention(config, dtype=dtype, device=device)
+            self.self_attn = LlamaAttention(config,
+                                            dtype=dtype,
+                                            device=device,
+                                            prefix=f'model.layers.{layer_idx}.self_attn')
 
         # mlp
-        self.mlp = (DeepseekV2MoE(config, layer_idx, dtype=dtype, device=device) if
-                    (config.n_routed_experts is not None and layer_idx >= config.first_k_dense_replace
-                     and layer_idx % config.moe_layer_freq == 0) else DeepseekV2MLP(config, dtype=dtype, device=device))
+        self.mlp = (DeepseekV2MoE(config, layer_idx, dtype=dtype, device=device, prefix=f'model.layers.{layer_idx}.mlp')
+                    if (config.n_routed_experts is not None and layer_idx >= config.first_k_dense_replace
+                        and layer_idx % config.moe_layer_freq == 0) else
+                    DeepseekV2MLP(config, dtype=dtype, device=device, prefix=f'model.layers.{layer_idx}.mlp'))
 
         # build input layer norm
         self.input_layernorm = RMSNorm(config.hidden_size,
