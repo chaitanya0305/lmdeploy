@@ -150,6 +150,7 @@ def build_linear(
             all_reduce=all_reduce,
             layer_type=layer_type,
             prefix=prefix,
+            cpu_resident=cpu_resident,
         )
     if quant_method == 'smooth_quant':
         return W8A8Linear(in_features,
