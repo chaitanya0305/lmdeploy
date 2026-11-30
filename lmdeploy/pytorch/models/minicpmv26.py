@@ -12,13 +12,18 @@ from lmdeploy.pytorch.nn import ApplyRotaryEmb, Attention, RMSNorm, SiluAndMul, 
 from lmdeploy.pytorch.nn.linear import build_merged_colwise_linear, build_qkv_proj, build_rowwise_linear
 from lmdeploy.pytorch.weight_loader.model_weight_loader import load_weight
 
+from .patch import add_prefix
 from .utils.cudagraph import CudaGraphMixin
 
 
 class MiniCPMV26Attention(nn.Module):
     """Rewrite module of MiniCPMV26Attention."""
 
-    def __init__(self, config: PretrainedConfig, dtype: torch.dtype = None, device: torch.device = None):
+    def __init__(self,
+                 config: PretrainedConfig,
+                 dtype: torch.dtype = None,
+                 device: torch.device = None,
+                 prefix: str = ''):
         super().__init__()
         quantization_config = getattr(config, 'quantization_config', None)
         num_heads = config.num_attention_heads
@@ -35,7 +40,8 @@ class MiniCPMV26Attention(nn.Module):
                                        quant_config=quantization_config,
                                        dtype=dtype,
                                        device=device,
-                                       num_replicate_kv_heads=num_replicate_kv_heads)
+                                       num_replicate_kv_heads=num_replicate_kv_heads,
+                                       prefix=add_prefix('qkv_proj', prefix))
 
         # rotary embedding
         self.apply_rotary_pos_emb = ApplyRotaryEmb()
@@ -56,7 +62,8 @@ class MiniCPMV26Attention(nn.Module):
                                            quant_config=quantization_config,
                                            dtype=dtype,
                                            device=device,
-                                           is_tp=True)
+                                           is_tp=True,
+                                           prefix=add_prefix('o_proj', prefix))
 
     def forward(
         self,
@@ -104,7 +111,11 @@ class MiniCPMV26Attention(nn.Module):
 class MiniCPMV26MLP(nn.Module):
     """mlp."""
 
-    def __init__(self, config: PretrainedConfig, dtype: torch.dtype = None, device: torch.device = None):
+    def __init__(self,
+                 config: PretrainedConfig,
+                 dtype: torch.dtype = None,
+                 device: torch.device = None,
+                 prefix: str = ''):
         super().__init__()
         quantization_config = getattr(config, 'quantization_config', None)
         # gate up
@@ -116,6 +127,8 @@ class MiniCPMV26MLP(nn.Module):
             device=device,
             quant_config=quantization_config,
             is_tp=True,
+            prefix=add_prefix('gate_up_proj', prefix),
+            source_suffixes=['gate_proj', 'up_proj'],
         )
 
         # silu and mul
@@ -128,7 +141,8 @@ class MiniCPMV26MLP(nn.Module):
                                               quant_config=quantization_config,
                                               dtype=dtype,
                                               device=device,
-                                              is_tp=True)
+                                              is_tp=True,
+                                              prefix=add_prefix('down_proj', prefix))
 
     def forward(self, x):
         """forward."""
@@ -150,10 +164,13 @@ class MiniCPMV26DecoderLayer(nn.Module):
         quantization_config = getattr(config, 'quantization_config', None)
 
         # build attention layer
-        self.self_attn = MiniCPMV26Attention(config, dtype=dtype, device=device)
+        self.self_attn = MiniCPMV26Attention(config,
+                                             dtype=dtype,
+                                             device=device,
+                                             prefix=f'model.layers.{layer_idx}.self_attn')
 
         # build MLP
-        self.mlp = MiniCPMV26MLP(config, dtype=dtype, device=device)
+        self.mlp = MiniCPMV26MLP(config, dtype=dtype, device=device, prefix=f'model.layers.{layer_idx}.mlp')
 
         # build input layer norm
         self.input_layernorm = RMSNorm(config.hidden_size,
@@ -294,7 +311,8 @@ class MiniCPMVForCausalLM(nn.Module, CudaGraphMixin):
                                             config.vocab_size,
                                             bias=False,
                                             dtype=dtype,
-                                            device=device)
+                                            device=device,
+                                            prefix=add_prefix('lm_head', ''))
 
     def forward(
         self,

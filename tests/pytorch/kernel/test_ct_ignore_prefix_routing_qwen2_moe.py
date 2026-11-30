@@ -110,8 +110,25 @@ def test_gptq_ignore_outside_block_allows_construction():
 def test_excluded_projection_rule_is_honored(rule):
     """An ignore rule matching one module excludes exactly that module."""
     block = _build_block(ignore=[rule])
-    experts_quantized = rule != 'model.layers.0.mlp.experts.gate_up_proj'
+    # Exact/ancestor matching: a rule naming one routed-expert projection no
+    # longer densifies the whole grouped expert stack.
+    assert not isinstance(block.experts, FusedMoE)
     shared_quantized = rule != 'model.layers.0.mlp.shared_expert.gate_up_proj'
-    assert isinstance(block.experts, FusedMoE) is not experts_quantized
     assert isinstance(block.shared_expert.gate_up_proj, BaseLinear) is not shared_quantized
     assert not isinstance(block.shared_expert.down_proj, BaseLinear)
+
+
+def test_gptq_expert_projection_rule_matches_exactly():
+    """A routed-expert projection rule excludes only that projection."""
+    quant_config = _gptq_quant_config(['model.layers.0.mlp.experts.gate_up_proj'])
+    assert quant_config.get_quant_method('model.layers.0.mlp.experts.gate_up_proj') is None
+    assert quant_config.get_quant_method('model.layers.0.mlp.experts.down_proj') == 'awq'
+    assert quant_config.get_quant_method('model.layers.0.mlp.experts', module_kind='moe') == 'awq'
+
+
+def test_gptq_expert_group_rule_densifies_all_experts():
+    """A rule naming the routed-expert group still densifies every expert."""
+    quant_config = _gptq_quant_config(['model.layers.0.mlp.experts'])
+    assert quant_config.get_quant_method('model.layers.0.mlp.experts', module_kind='moe') is None
+    assert quant_config.get_quant_method('model.layers.0.mlp.experts.0.gate_up_proj') is None
+    assert quant_config.get_quant_method('model.layers.0.mlp.shared_expert.gate_up_proj') == 'awq'

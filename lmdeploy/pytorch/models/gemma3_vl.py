@@ -135,7 +135,11 @@ class Gemma3ForConditionalGeneration(nn.Module, CudaGraphMixin, DeployModelMixin
         text_config = config.text_config
         self.sliding_window = text_config.sliding_window
         self.language_model = build_model_from_hf_config(text_config, dtype=dtype, device=device)
-        self.vision_tower = SiglipVisionModel(config=config.vision_config, ctx_mgr=ctx_mgr, dtype=dtype, device=device)
+        self.vision_tower = SiglipVisionModel(config=config.vision_config,
+                                              ctx_mgr=ctx_mgr,
+                                              dtype=dtype,
+                                              device=device,
+                                              prefix='vision_tower')
         self.multi_modal_projector = Gemma3MultiModalProjector(config, ctx_mgr=ctx_mgr, dtype=dtype, device=device)
         self.input_processor = Gemma3VLInputProcessor(self.config, dtype=dtype)
 

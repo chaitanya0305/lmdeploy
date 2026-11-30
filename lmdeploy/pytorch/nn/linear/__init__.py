@@ -303,6 +303,7 @@ def build_merged_colwise_linear(
     layer_type: str = 'attn',
     prefix: str = '',
     cpu_resident: bool = True,
+    source_suffixes: list[str] = None,
 ):
     """Merge linear."""
     if check_dist and is_tp:
@@ -310,6 +311,12 @@ def build_merged_colwise_linear(
     quant_method = None
     if quant_config is not None:
         quant_config = get_build_model_context().quant_config
+        if source_suffixes and prefix:
+            fused_suffix = prefix.rsplit('.', 1)[-1]
+            source_decisions = _fused_source_decisions(quant_config, prefix, fused_suffix, source_suffixes)
+            if source_decisions is not None and all(decision is None for decision in source_decisions):
+                quant_config = None
+    if quant_config is not None:
         quant_method = quant_config.get_quant_method(prefix, module_kind='linear')
     if dp_gather and quant_method is not None:
         assert quant_method in ['fp8'], (f'Do not support dp_gather with quant_method={quant_method}')

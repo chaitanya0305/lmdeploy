@@ -11,7 +11,12 @@ from pathlib import Path
 import pytest
 import torch
 
-from lmdeploy.pytorch.nn.linear.tm_quant import MergedTmQuantLinear, QKVTmQuantLinear, TmQuantLinear
+from lmdeploy import turbomind
+
+if not turbomind.is_available():
+    pytest.skip('TurboMind is not built', allow_module_level=True)
+
+from lmdeploy.pytorch.nn.linear.tm_quant import MergedTmQuantLinear, QKVTmQuantLinear, TmQuantLinear  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).parents[2] / 'turbomind'))
 from nvfp4_reference import _dequant_nvfp4_core, _quantize_nvfp4_core  # noqa: E402

@@ -146,7 +146,12 @@ class LayerNorm(nn.Module):
 
 class Indexer(nn.Module):
 
-    def __init__(self, config: Any, layer_idx: int, dtype: torch.dtype = None, device: torch.device = None):
+    def __init__(self,
+                 config: Any,
+                 layer_idx: int,
+                 dtype: torch.dtype = None,
+                 device: torch.device = None,
+                 prefix: str = ''):
         super().__init__()
         quant_config = getattr(config, 'quantization_config', None)
         self.layer_idx = layer_idx
@@ -164,7 +169,8 @@ class Indexer(nn.Module):
                                          dtype=dtype,
                                          device=device,
                                          is_tp=False,
-                                         quant_config=quant_config)
+                                         quant_config=quant_config,
+                                         prefix=add_prefix('wq_b', prefix))
         self.use_fusion = not _envs.disable_dsa_indexer_fusion
         if self.use_fusion:
             self.wk_weights_proj = build_colwise_linear(self.dim,
@@ -180,7 +186,8 @@ class Indexer(nn.Module):
                                            dtype=dtype,
                                            device=device,
                                            is_tp=False,
-                                           quant_config=quant_config)
+                                           quant_config=quant_config,
+                                           prefix=add_prefix('wk', prefix))
             self.weights_proj = build_colwise_linear(self.dim,
                                                      self.n_heads,
                                                      bias=False,
@@ -304,6 +311,7 @@ class DeepseekV32Attention(DeepseekV2Attention):
                     quant_config=quantization_config,
                     out_names=[0, 1],
                     prefix=add_prefix('fused_qkv_a_proj', prefix),
+                    source_suffixes=['q_a_proj', 'kv_a_proj_with_mqa'],
                 )
             self.q_a_layernorm = RMSNorm(config.q_lora_rank,
                                          1e-6,
@@ -345,7 +353,7 @@ class DeepseekV32Attention(DeepseekV2Attention):
             device=device,
             is_tp=True,
             quant_config=quantization_config,
-            prefix=add_prefix('kv_b_proj', prefix) if self.is_ascend else '',
+            prefix=add_prefix('kv_b_proj', prefix),
         )
         self.kc = DeepseekV2BMM(self.num_heads,
                                 config.qk_nope_head_dim,
@@ -396,7 +404,7 @@ class DeepseekV32Attention(DeepseekV2Attention):
                        dtype: torch.dtype,
                        device: torch.device,
                        prefix: str = ''):
-        return Indexer(config, layer_idx, dtype=dtype, device=device)
+        return Indexer(config, layer_idx, dtype=dtype, device=device, prefix=add_prefix('indexer', prefix))
 
     def _q_proj(self, q_a_states, num_heads: int, nope_size: int, pe_size: int):
         """Q proj."""

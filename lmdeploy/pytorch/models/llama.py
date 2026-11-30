@@ -169,20 +169,23 @@ class LlamaDecoderLayer(nn.Module):
                  layer_idx: int,
                  dtype: torch.dtype = None,
                  device: torch.device = None,
-                 is_tp: bool = True):
+                 is_tp: bool = True,
+                 prefix: str = None):
         super().__init__()
         self.layer_idx = layer_idx
         quantization_config = getattr(config, 'quantization_config', None)
+        if prefix is None:
+            prefix = f'model.layers.{layer_idx}'
 
         # build attention layer
         self.self_attn = LlamaAttention(config,
                                         dtype=dtype,
                                         device=device,
                                         is_tp=is_tp,
-                                        prefix=f'model.layers.{layer_idx}.self_attn')
+                                        prefix=add_prefix('self_attn', prefix))
 
         # build MLP
-        self.mlp = LlamaMLP(config, dtype=dtype, device=device, is_tp=is_tp, prefix=f'model.layers.{layer_idx}.mlp')
+        self.mlp = LlamaMLP(config, dtype=dtype, device=device, is_tp=is_tp, prefix=add_prefix('mlp', prefix))
 
         # build input layer norm
         self.input_layernorm = RMSNorm(config.hidden_size,
