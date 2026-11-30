@@ -123,7 +123,7 @@ class MemDecodeAgent:
             )
             if not empty_init:
                 quant_config = self.model_config.quant_config
-                checkpoint_format = (quant_config.get('checkpoint_format', 'gptq')
+                checkpoint_format = (quant_config.checkpoint_format
                                      if quant_config is not None else 'gptq')
                 load_model_weights(self.model,
                                    self.memdecode_config.memory_model_path,

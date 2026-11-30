@@ -124,7 +124,7 @@ class BaseSpecProposer:
         logger.debug('loading weights for draft model.')
         if not empty_init:
             quant_config = model_config.quant_config
-            checkpoint_format = (quant_config.get('checkpoint_format', 'gptq')
+            checkpoint_format = (quant_config.checkpoint_format
                                  if quant_config is not None else 'gptq')
             load_model_weights(patched_model,
                                model_path,
