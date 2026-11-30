@@ -451,3 +451,105 @@ def test_deepseek_v32_fused_qkv_a_mixed_sources_raise():
         with pytest.raises(ValueError, match='mixes excluded and quantized'):
             DeepseekV32Attention(config, layer_idx=0, dtype=torch.float16, device=torch.device('cuda'),
                                  prefix='model.layers.0.self_attn')
+
+
+def _tiny_sdar_moe_config() -> PretrainedConfig:
+    return PretrainedConfig(hidden_size=128,
+                            intermediate_size=256,
+                            moe_intermediate_size=128,
+                            num_attention_heads=4,
+                            num_key_value_heads=2,
+                            num_hidden_layers=1,
+                            vocab_size=96,
+                            rms_norm_eps=1e-5,
+                            attention_bias=False,
+                            head_dim=32,
+                            sliding_window=None,
+                            max_position_embeddings=4096,
+                            num_experts=4,
+                            num_experts_per_tok=2,
+                            norm_topk_prob=True,
+                            mlp_only_layers=[],
+                            decoder_sparse_step=1,
+                            pad_token_id=None)
+
+
+def _tiny_clip_vision_config() -> PretrainedConfig:
+    return PretrainedConfig(hidden_size=128,
+                            intermediate_size=256,
+                            num_attention_heads=4,
+                            num_hidden_layers=1,
+                            layer_norm_eps=1e-5,
+                            hidden_act='gelu',
+                            image_size=64,
+                            patch_size=8,
+                            num_channels=3,
+                            model_type='clip_vision_model')
+
+
+def _tiny_qwen3_omni_audio_config() -> PretrainedConfig:
+    return PretrainedConfig(d_model=128,
+                            encoder_attention_heads=4,
+                            encoder_ffn_dim=256,
+                            encoder_layers=1,
+                            activation_function='gelu',
+                            scale_embedding=False,
+                            n_window=4,
+                            n_window_infer=4,
+                            max_source_positions=200,
+                            num_mel_bins=32,
+                            downsample_hidden_size=16,
+                            output_dim=128,
+                            conv_chunksize=1)
+
+
+@cuda_required
+def test_sdar_moe_with_ignore_list_constructs():
+    """SDAR-MoE threads canonical layer prefixes to every quantized builder."""
+    from lmdeploy.pytorch.config import DLLMConfig
+    from lmdeploy.pytorch.models.sdar_moe import SDARMoeForCausalLM
+    from lmdeploy.pytorch.nn.moe.default import FusedMoE
+    config = _tiny_sdar_moe_config()
+    quant_config = _ct_quant_config(['lm_head'])
+    config.quantization_config = quant_config.hf_quant_config
+    ctx = BuildModelContext(quant_config=quant_config, dllm_config=DLLMConfig())
+    with build_model_context(ctx):
+        model = SDARMoeForCausalLM(config, StepContextManager(ctx), dtype=torch.float16, device=torch.device('cuda'))
+    layer = model.model.layers[0]
+    assert not isinstance(layer.self_attn.qkv_proj, BaseLinear)
+    assert not isinstance(layer.self_attn.o_proj, BaseLinear)
+    assert not isinstance(layer.mlp.experts, FusedMoE), 'routed experts must stay quantized'
+    assert isinstance(model.lm_head, BaseLinear), 'lm_head must be excluded'
+
+
+@cuda_required
+def test_llava_vision_tower_with_ignore_list_constructs():
+    """The CLIP vision tower threads vision-tower canonical prefixes."""
+    from lmdeploy.pytorch.models.llava import CLIPVisionModel
+    config = _tiny_clip_vision_config()
+    quant_config = _ct_quant_config(['lm_head'])
+    config.quantization_config = quant_config.hf_quant_config
+    with build_model_context(BuildModelContext(quant_config=quant_config)):
+        vision = CLIPVisionModel(config, dtype=torch.float16, device=torch.device('cuda'), prefix='vision_tower')
+    attn = vision.vision_model.encoder.layers[0].self_attn
+    assert not isinstance(attn.qkv_proj, BaseLinear)
+    assert not isinstance(attn.out_proj, BaseLinear)
+    assert not isinstance(vision.vision_model.encoder.layers[0].mlp.fc1, BaseLinear)
+    assert not isinstance(vision.vision_model.encoder.layers[0].mlp.fc2, BaseLinear)
+
+
+@cuda_required
+def test_qwen3_omni_audio_tower_with_ignore_list_constructs():
+    """The omni audio tower threads audio_tower canonical prefixes."""
+    from lmdeploy.pytorch.models.qwen3_omni_moe_thinker import Qwen3OmniMoeAudioEncoder
+    config = _tiny_qwen3_omni_audio_config()
+    quant_config = _ct_quant_config(['lm_head'])
+    config.quantization_config = quant_config.hf_quant_config
+    with build_model_context(BuildModelContext(quant_config=quant_config)):
+        tower = Qwen3OmniMoeAudioEncoder(config,
+                                         dtype=torch.float16,
+                                         device=torch.device('cuda'),
+                                         prefix='audio_tower')
+    layer = tower.layers[0]
+    assert not isinstance(layer.self_attn.qkv_proj, BaseLinear)
+    assert not isinstance(layer.self_attn.out_proj, BaseLinear)

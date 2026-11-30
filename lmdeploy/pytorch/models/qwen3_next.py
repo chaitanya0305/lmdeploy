@@ -353,6 +353,7 @@ class Qwen3NextMLP(nn.Module):
             quant_config=quantization_config,
             is_tp=is_tp,
             prefix=add_prefix('gate_up_proj', prefix),
+            source_suffixes=['gate_proj', 'up_proj'],
         )
 
         # silu and mul

@@ -17,8 +17,8 @@ from transformers.models.qwen2_moe import Qwen2MoeConfig
 from lmdeploy.pytorch.config import QuantizationConfig
 from lmdeploy.pytorch.model_inputs import BuildModelContext
 from lmdeploy.pytorch.models.patch import build_model_context
-from lmdeploy.pytorch.models.qwen2_moe import Qwen2MoeDecoderLayer, Qwen2MoeSparseMoeBlock
-from lmdeploy.pytorch.nn.linear import BaseLinear
+from lmdeploy.pytorch.models.qwen2_moe import Qwen2MoeDecoderLayer, Qwen2MoeMLP, Qwen2MoeSparseMoeBlock
+from lmdeploy.pytorch.nn.linear import BaseLinear, MergedBaseLinear
 from lmdeploy.pytorch.nn.moe.default import FusedMoE
 
 cuda_required = pytest.mark.skipif(not torch.cuda.is_available(), reason='requires CUDA')
@@ -132,3 +132,27 @@ def test_gptq_expert_group_rule_densifies_all_experts():
     assert quant_config.get_quant_method('model.layers.0.mlp.experts', module_kind='moe') is None
     assert quant_config.get_quant_method('model.layers.0.mlp.experts.0.gate_up_proj') is None
     assert quant_config.get_quant_method('model.layers.0.mlp.shared_expert.gate_up_proj') == 'awq'
+
+
+@cuda_required
+def test_shared_expert_all_sources_excluded_builds_dense():
+    """Excluding every source of the shared-expert fused gate/up builds
+    dense."""
+    rule_stem = 'model.layers.0.mlp.shared_expert'
+    ignore = [f'{rule_stem}.gate_proj', f'{rule_stem}.up_proj']
+    config = _tiny_qwen2_moe_config(ignore)
+    with build_model_context(BuildModelContext(quant_config=_gptq_quant_config(ignore))):
+        mlp = Qwen2MoeMLP(config, dtype=torch.float16, device=torch.device('cuda'), prefix=rule_stem)
+    assert isinstance(mlp.gate_up_proj, MergedBaseLinear), 'all-sources-excluded fused projection must be dense'
+
+
+@cuda_required
+def test_shared_expert_mixed_sources_raise():
+    """A mixed rule set over the shared-expert gate/up fusion is rejected."""
+    rule = 'model.layers.0.mlp.shared_expert.gate_proj'
+    ignore = [rule]
+    config = _tiny_qwen2_moe_config(ignore)
+    with build_model_context(BuildModelContext(quant_config=_gptq_quant_config(ignore))):
+        with pytest.raises(ValueError, match='mixes excluded and quantized'):
+            Qwen2MoeMLP(config, dtype=torch.float16, device=torch.device('cuda'),
+                        prefix='model.layers.0.mlp.shared_expert')

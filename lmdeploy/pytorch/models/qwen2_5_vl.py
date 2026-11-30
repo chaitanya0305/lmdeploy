@@ -166,6 +166,7 @@ class Qwen2_5_VLMLP(nn.Module):
             quant_config=quantization_config,
             is_tp=True,
             prefix=add_prefix('gate_up_proj', prefix),
+            source_suffixes=['gate_proj', 'up_proj'],
         )
 
         # silu and mul
