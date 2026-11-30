@@ -54,6 +54,7 @@ def _is_sequential_g_idx(tensor: torch.Tensor) -> bool:
     flat = tensor.flatten().long().cpu()
     return bool((flat[0] == 0).all()) and bool(((flat[1:] - flat[:-1]) == 1).all())
 
+V2_SYMMETRIC_QZEROS_WORD = -2004318072  # 0x88888888 as a signed int32
 GROUP_SIZE = 128
 WEIGHT_DTYPE = torch.float16
 
@@ -87,9 +88,14 @@ def validate_gptq_geometry(qweight: torch.Tensor, scales: torch.Tensor, qzeros: 
                          f'expected ({g}, {n // 8})')
 
 
-def _gptq_sym_qzeros(qweight: torch.Tensor, g: int) -> torch.Tensor:
-    """Synthesize the symmetric GPTQ zero word (stored zero point 8 - 1)."""
-    return torch.full((g, qweight.shape[-1] // 8), 0x77777777, dtype=torch.int32, device=qweight.device)
+def _gptq_sym_qzeros(qweight: torch.Tensor, g: int, checkpoint_format: str = 'gptq') -> torch.Tensor:
+    """Synthesize the symmetric GPTQ zero word for the checkpoint format.
+
+    v1 stores ``zero_point - 1`` (8 - 1 = 7); v2 stores the symmetric zero
+    directly (8).
+    """
+    word = V2_SYMMETRIC_QZEROS_WORD if checkpoint_format == 'gptq_v2' else 0x77777777
+    return torch.full((g, qweight.shape[-1] // 8), word, dtype=torch.int32, device=qweight.device)
 
 
 def gptq_dequant(qweight: torch.Tensor,
@@ -213,7 +219,7 @@ def gptq_to_awq(qweight: torch.Tensor,
         from .ct_repack import awq_dequant
         ref = gptq_dequant(qweight,
                            scales,
-                           qzeros if qzeros is not None else _gptq_sym_qzeros(qweight, g),
+                           qzeros if qzeros is not None else _gptq_sym_qzeros(qweight, g, checkpoint_format),
                            checkpoint_format=checkpoint_format)
         got = awq_dequant(awq_qweight, scales.contiguous(), awq_qzeros)
         err = (ref - got).abs().max().item()
@@ -239,7 +245,8 @@ def convert_shard(gptq_shard: dict, verify: bool = False, checkpoint_format: str
         from .ct_repack import awq_dequant
         ref = gptq_dequant(qweight,
                            scales,
-                           qzeros if qzeros is not None else _gptq_sym_qzeros(qweight, scales.shape[0]),
+                           qzeros if qzeros is not None else _gptq_sym_qzeros(
+                               qweight, scales.shape[0], checkpoint_format),
                            checkpoint_format=checkpoint_format)
         got = awq_dequant(out['qweight'], out['scales'], out['qzeros'])
         err = (ref - got).abs().max().item()
@@ -297,7 +304,8 @@ def convert_checkpoint(src: str, dst: str, verify: bool = False):
                 config = json.load(f)
             quant_config = config.get('quantization_config')
             if isinstance(quant_config, dict):
-                checkpoint_format = quant_config.get('checkpoint_format', 'gptq')
+                from lmdeploy.pytorch.config import _resolve_gptq_checkpoint_format
+                checkpoint_format = _resolve_gptq_checkpoint_format(quant_config)
             with open(os.path.join(dst, fname), 'w') as f:
                 json.dump(_rewrite_quant_config(config), f)
         elif fname.endswith('model.safetensors.index.json'):

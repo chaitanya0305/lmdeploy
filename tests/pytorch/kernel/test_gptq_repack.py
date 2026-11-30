@@ -87,6 +87,32 @@ def test_gptq_to_awq_verify_accepts_synthesized_symmetric_zeros():
     assert bool((awq_qz == AWQ_SYMMETRIC_QZEROS_WORD).all())
 
 
+def test_gptq_v2_sym_verify_accepts_omitted_qzeros():
+    """The v2 verify reference must read the synthesized v2 zero word.
+
+    Symmetric v2 with codes 8 and unit scales dequantizes to zero only when the synthesized qzeros are the stored zero
+    8; nibble 7 reads literally under v2 and yields max error 1.0.
+    """
+    qweight = torch.full((16, 8), V2_WORD, dtype=torch.int32)
+    scales = torch.ones(1, 8)
+    gptq_repack.gptq_to_awq(qweight, scales, verify=True, checkpoint_format='gptq_v2')
+    _, err = gptq_repack.convert_shard({'qweight': qweight, 'scales': scales},
+                                       verify=True,
+                                       checkpoint_format='gptq_v2')
+    assert err == 0.0, f'max abs err {err:.3e}'
+
+
+def test_gptq_v1_sym_verify_synthesis_unchanged():
+    """v1 keeps the zero_point - 1 synthesis (stored 7)."""
+    w = _make_weight(64, 256, seed=8)
+    qweight, scales, _ = gptq_repack.quantize_gptq(w, sym=True)
+    gptq_repack.gptq_to_awq(qweight, scales, verify=True, checkpoint_format='gptq')
+    _, err = gptq_repack.convert_shard({'qweight': qweight, 'scales': scales},
+                                       verify=True,
+                                       checkpoint_format='gptq')
+    assert err == 0.0, f'max abs err {err:.3e}'
+
+
 def test_tm_normalize_matches_gptq_dequant():
     """The TurboMind GPTQFormat normalize path agrees with this library."""
     if not turbomind.is_available():
@@ -243,6 +269,86 @@ def test_gptq_v2_config_format_reaches_loader():
             type('Cfg', (), {'quantization_config': {
                 'quant_method': 'gptq', 'bits': 4, 'checkpoint_format': 'gptq_v3'
             }})())
+
+
+V2_WORD = -2004318072  # 0x88888888 as a signed int32
+
+
+def _gptq_raw_cfg(**extra):
+    return type('Cfg', (), {'quantization_config': {
+        'quant_method': 'gptq', 'bits': 4, 'group_size': 128, **extra
+    }})()
+
+
+def test_gptq_transformers_format_field_resolves_v2():
+    """The Transformers `format` spelling resolves like `checkpoint_format`."""
+    from types import SimpleNamespace
+
+    from lmdeploy.pytorch.config import QuantizationConfig
+    from lmdeploy.pytorch.engine.model_agent.agent import BaseModelAgent
+
+    cfg = QuantizationConfig.from_config(_gptq_raw_cfg(format='gptq_v2'))
+    assert cfg.checkpoint_format == 'gptq_v2'
+    agent = BaseModelAgent.__new__(BaseModelAgent)
+    agent.model_config = SimpleNamespace(quant_config=cfg)
+    assert agent._gptq_checkpoint_format() == 'gptq_v2'
+    # The explicit checkpoint_format wins when both spellings are present.
+    both = QuantizationConfig.from_config(_gptq_raw_cfg(format='gptq', checkpoint_format='gptq_v2'))
+    assert both.checkpoint_format == 'gptq_v2'
+    with pytest.raises(ValueError, match='checkpoint_format'):
+        QuantizationConfig.from_config(_gptq_raw_cfg(format='gptq_v3'))
+
+
+def test_gptq_format_field_v2_normalizes_to_zero():
+    """The reviewer's [128, 8] case dequantizes to zero under the resolved v2.
+
+    Codes 8, stored zeros 8 and unit scales give exactly zero with the v2 offset; the v1 offset reads stored zeros as 7
+    (+1) and lands on -1.
+    """
+    from lmdeploy.pytorch.config import QuantizationConfig
+    from lmdeploy.pytorch.weight_loader.model_weight_loader import normalize_gptq_weights
+    from lmdeploy.turbomind.ct_repack import awq_dequant
+
+    cfg = QuantizationConfig.from_config(_gptq_raw_cfg(format='gptq_v2'))
+    fmt = cfg.checkpoint_format
+    word = V2_WORD
+    shard = [
+        ('blk.h.qweight', torch.full((16, 8), word, dtype=torch.int32)),
+        ('blk.h.scales', torch.ones(1, 8)),
+        ('blk.h.qzeros', torch.full((1, 1), word, dtype=torch.int32)),
+    ]
+    out = dict(normalize_gptq_weights(iter(shard), checkpoint_format=fmt))
+    w = awq_dequant(out['blk.h.qweight'], out['blk.h.scales'], out['blk.h.qzeros'])
+    assert float(w.abs().max()) == 0.0, f'max abs err {float(w.abs().max()):.3e}'
+
+
+def test_convert_checkpoint_reads_transformers_format(tmp_path):
+    """The offline converter resolves the `format` spelling from
+    config.json."""
+    import json
+    import os
+
+    from safetensors.torch import load_file, save_file
+
+    qweight = torch.full((16, 8), V2_WORD, dtype=torch.int32)
+    scales = torch.ones(1, 8)
+    qzeros = torch.full((1, 1), V2_WORD, dtype=torch.int32)
+    src, dst = tmp_path / 'src', tmp_path / 'dst'
+    os.makedirs(src)
+    save_file({
+        'blk.h.qweight': qweight,
+        'blk.h.scales': scales,
+        'blk.h.qzeros': qzeros,
+    }, str(src / 'model.safetensors'))
+    (src / 'config.json').write_text(json.dumps({
+        'quantization_config': {'quant_method': 'gptq', 'bits': 4, 'format': 'gptq_v2'}}))
+
+    _, err = gptq_repack.convert_checkpoint(str(src), str(dst), verify=True)
+    assert err == 0.0, f'max abs err {err:.3e}'
+    expected = gptq_repack.gptq_to_awq(qweight, scales, qzeros, checkpoint_format='gptq_v2')
+    converted = load_file(str(dst / 'model.safetensors'))
+    for name, tensor in zip(('blk.h.qweight', 'blk.h.scales', 'blk.h.qzeros'), expected):
+        assert torch.equal(converted[name], tensor)
 
 
 # ---------------------------------------------------------------------------

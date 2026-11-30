@@ -1124,6 +1124,22 @@ class SpecDecodeConfig:
         return obj
 
 
+def _resolve_gptq_checkpoint_format(quant_config: dict) -> str:
+    """Resolve the GPTQ checkpoint format from either config spelling.
+
+    The explicit ``checkpoint_format`` wins; the Transformers-style
+    ``format`` field (``gptq`` / ``gptq_v2``) is the fallback spelling.
+    """
+    fmt = quant_config.get('checkpoint_format')
+    if fmt is None and quant_config.get('quant_method') == 'gptq':
+        fmt = quant_config.get('format')
+    if fmt is None:
+        fmt = 'gptq'
+    if fmt not in ('gptq', 'gptq_v2'):
+        raise ValueError(f'Unsupported gptq `checkpoint_format`: {fmt!r}.')
+    return fmt
+
+
 @dataclass
 class QuantizationConfig:
     quant_method: str = None
@@ -1135,6 +1151,7 @@ class QuantizationConfig:
     activation_scheme: str = None
     ignored_layers: list[str] = field(default_factory=list)
     fp8_quant_scope: str | None = None
+    checkpoint_format: str = 'gptq'
     hf_quant_config: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
@@ -1214,9 +1231,7 @@ class QuantizationConfig:
             if quant_config.get('desc_act'):
                 raise ValueError('Unsupported gptq `desc_act`: act-order reorders groups '
                                  'and the load-time repack assumes identity group order.')
-            if quant_config.get('checkpoint_format', 'gptq') not in ('gptq', 'gptq_v2'):
-                raise ValueError(f'Unsupported gptq `checkpoint_format`: '
-                                 f'{quant_config.get("checkpoint_format")!r}.')
+            checkpoint_format = _resolve_gptq_checkpoint_format(quant_config)
             if quant_dtype is None:
                 quant_dtype = 'bfloat16'
         else:
@@ -1244,6 +1259,7 @@ class QuantizationConfig:
             activation_scheme=activation_scheme,
             ignored_layers=ignored_layers,
             fp8_quant_scope=fp8_quant_scope,
+            checkpoint_format=checkpoint_format if quant_method == 'gptq' else 'gptq',
             hf_quant_config=quant_config,
         )
 

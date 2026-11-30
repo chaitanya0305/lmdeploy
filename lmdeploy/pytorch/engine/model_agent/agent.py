@@ -2012,9 +2012,9 @@ class BaseModelAgent:
     def _gptq_checkpoint_format(self) -> str:
         """Checkpoint format the GPTQ load-time repack must assume."""
         quant_config = self.model_config.quant_config
-        if quant_config is None:
+        if quant_config is None or quant_config.quant_method != 'gptq':
             return 'gptq'
-        return quant_config.get('checkpoint_format', 'gptq')
+        return quant_config.checkpoint_format
 
     def _renamed_update_weights(self, weights, target):
         """Rename one update stream for ``target``, repacking quant keys."""
