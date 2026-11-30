@@ -404,6 +404,30 @@ def build_merged_colwise_linear(
         raise RuntimeError(f'Unsupported quant method: {quant_method}')
 
 
+def _fused_source_decisions(quant_config, prefix: str, fused_suffix: str,
+                            source_suffixes: list[str]) -> list | None:
+    """Resolve ignore rules per source projection name of a fused module.
+
+    Returns None when ignore-rule resolution does not apply (no quant config, no ignore rules, or no usable prefix).
+    Otherwise returns the per-source quant method decisions, raising ValueError on mixed outcomes (partial exclusion of
+    a fused projection is unsupported).
+    """
+    if quant_config is None or not getattr(quant_config, 'ignored_layers', None):
+        return None
+    if not prefix.endswith(fused_suffix):
+        return None
+    stem = prefix[:-len(fused_suffix)]
+    decisions = [quant_config.get_quant_method(stem + suffix, module_kind='linear')
+                 for suffix in source_suffixes]
+    if any(decision is None for decision in decisions) and not all(decision is None
+                                                                   for decision in decisions):
+        ignored = [suffix for suffix, decision in zip(source_suffixes, decisions) if decision is None]
+        raise ValueError(f'Fused module {prefix} mixes excluded and quantized source projections: '
+                         f'excluded {ignored} while the rest stay quantized. '
+                         'Partial exclusion of a fused projection is unsupported.')
+    return decisions
+
+
 def build_qkv_proj(in_features: int,
                    num_q_heads: int,
                    num_kv_heads: int,
@@ -423,7 +447,12 @@ def build_qkv_proj(in_features: int,
     quant_method = None
     if quant_config is not None:
         quant_config = get_build_model_context().quant_config
-        quant_method = quant_config.get_quant_method(prefix, module_kind='linear')
+        source_decisions = _fused_source_decisions(quant_config, prefix, 'qkv_proj',
+                                                   ['q_proj', 'k_proj', 'v_proj'])
+        if source_decisions is not None and all(decision is None for decision in source_decisions):
+            quant_method = None
+        else:
+            quant_method = quant_config.get_quant_method(prefix, module_kind='linear')
     if head_size_v is None:
         head_size_v = head_size
 
@@ -576,6 +605,13 @@ def build_gateup_linear(
     tp, tp_mode = dist_config.get_tp_by_layer('mlp')
     is_tp = is_tp if tp > 1 else False
     dp_gather = dp_gather if is_tp and tp_mode == TPMode.DP_TP else False
+
+    if quant_config is not None:
+        quant_config_obj = get_build_model_context().quant_config
+        source_decisions = _fused_source_decisions(quant_config_obj, prefix, 'gate_up_proj',
+                                                   ['gate_proj', 'up_proj'])
+        if source_decisions is not None and all(decision is None for decision in source_decisions):
+            quant_config = None
 
     return build_merged_colwise_linear(
         in_features=in_features,

@@ -125,3 +125,81 @@ def test_excluded_projection_builds_unquantized(rule, prefix, excluded):
         if name == excluded:
             continue
         assert _is_quantized(module), f'{name} must stay quantized'
+
+
+@cuda_required
+def test_excluded_qkv_sources_build_dense_and_load():
+    """Reviewer repro: all three qkv source names ignored -> dense qkv.
+
+    The builder must match the ignore rules against the checkpoint source
+    projections (q_proj/k_proj/v_proj), not the fused qkv_proj prefix, and
+    dense qkv weights must load through load_weights.
+    """
+    from lmdeploy.pytorch.model_inputs import StepContextManager
+    from lmdeploy.pytorch.models.llama import LlamaForCausalLM
+    from lmdeploy.pytorch.nn.linear.awq import QKVAwqLinear
+    from lmdeploy.pytorch.nn.linear.tm_gemm import QKVTmGemmLinear
+
+    ignore = [
+        'model.layers.0.self_attn.q_proj',
+        'model.layers.0.self_attn.k_proj',
+        'model.layers.0.self_attn.v_proj',
+    ]
+    quant_config = _ct_quant_config(ignore)
+    config = _tiny_llama_config(ignore=ignore)
+    device = torch.device('cuda')
+    with build_model_context(BuildModelContext(quant_config=quant_config)):
+        model = LlamaForCausalLM(config, StepContextManager(), dtype=torch.float16, device=device)
+    qkv = model.model.layers[0].self_attn.qkv_proj
+    assert isinstance(qkv, BaseLinear)
+    assert not isinstance(qkv, (QKVTmGemmLinear, QKVAwqLinear))
+    hidden = config.hidden_size
+    q_out = config.num_attention_heads * (hidden // config.num_attention_heads)
+    kv_out = config.num_key_value_heads * (hidden // config.num_attention_heads)
+    weights = [
+        (f'model.layers.0.self_attn.{name}_proj.weight',
+         torch.randn(out, hidden, dtype=torch.float16, device=device))
+        for name, out in [('q', q_out), ('k', kv_out), ('v', kv_out)]
+    ]
+    model.load_weights(weights)
+
+
+@cuda_required
+def test_excluded_gateup_sources_build_dense_and_load():
+    """Both gate/up source names ignored -> dense gate_up that loads."""
+    from lmdeploy.pytorch.model_inputs import StepContextManager
+    from lmdeploy.pytorch.models.llama import LlamaForCausalLM
+
+    ignore = ['model.layers.0.mlp.gate_proj', 'model.layers.0.mlp.up_proj']
+    quant_config = _ct_quant_config(ignore)
+    config = _tiny_llama_config(ignore=ignore)
+    device = torch.device('cuda')
+    with build_model_context(BuildModelContext(quant_config=quant_config)):
+        model = LlamaForCausalLM(config, StepContextManager(), dtype=torch.float16, device=device)
+    gate_up = model.model.layers[0].mlp.gate_up_proj
+    assert isinstance(gate_up, BaseLinear)
+    hidden = config.hidden_size
+    intermediate = config.intermediate_size
+    model.load_weights([
+        ('model.layers.0.mlp.gate_proj.weight',
+         torch.randn(intermediate, hidden, dtype=torch.float16, device=device)),
+        ('model.layers.0.mlp.up_proj.weight',
+         torch.randn(intermediate, hidden, dtype=torch.float16, device=device)),
+    ])
+
+
+@cuda_required
+@pytest.mark.parametrize('ignore', [
+    ['model.layers.0.self_attn.q_proj'],
+    ['model.layers.0.mlp.gate_proj'],
+])
+def test_mixed_fused_source_decisions_raise(ignore):
+    """Excluding only one source of a fused projection raises loudly."""
+    from lmdeploy.pytorch.model_inputs import StepContextManager
+    from lmdeploy.pytorch.models.llama import LlamaForCausalLM
+
+    quant_config = _ct_quant_config(ignore)
+    config = _tiny_llama_config(ignore=ignore)
+    with build_model_context(BuildModelContext(quant_config=quant_config)), \
+         pytest.raises(ValueError, match='self_attn.qkv_proj|mlp.gate_up_proj'):
+        LlamaForCausalLM(config, StepContextManager(), dtype=torch.float16, device=torch.device('cuda'))
