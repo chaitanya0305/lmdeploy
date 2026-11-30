@@ -659,3 +659,24 @@ def test_deepseek_mla_post_load_hook_matches_dense_reference():
     assert torch.allclose(attn.vc.weight.float().cpu(), w_vc, rtol=2e-3, atol=1e-3), (
         f'vc mismatch, max abs diff {(attn.vc.weight.float().cpu() - w_vc).abs().max().item():.4e}'
     )
+
+
+@cuda_required
+def test_awq_triton_fallback_accessor_shape(monkeypatch):
+    """Finding-9 class on the non-TurboMind route: the legacy AWQ Triton
+    fallback must also return exactly [N, K] from the MLA-absorption
+    accessor (the inherited [N, K, 1] broke post-load)."""
+    _set_backend(monkeypatch, 'triton')
+    from lmdeploy.pytorch.nn.linear.awq import AwqLinear
+
+    module = AwqLinear(512, 256, w_bit=4, group_size=128, bias=False, device=torch.device('cuda'))
+    qw, sc, qz, _ = _random_awq(512, 256, 128, seed=12)
+    module.qweight.data.copy_(qw)
+    module.scales.data.copy_(sc)
+    module.qzeros.data.copy_(qz)
+    module.update_weights()
+
+    w = module.get_unquantized_weight(torch.float16)
+    assert w.dim() == 2, f'absorption accessor must return [N, K], got {tuple(w.shape)}'
+    assert w.shape == (256, 512)
+    assert w.device.type == 'cuda'
