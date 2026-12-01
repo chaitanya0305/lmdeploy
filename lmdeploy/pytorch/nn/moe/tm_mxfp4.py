@@ -54,7 +54,8 @@ class TmMoeMXFP4Weights(nn.Module):
         # of truth. ``device`` is accepted for interface compatibility with
         # the other MoE weight holders; these parameters always live on the
         # host and the channel's prepare_weight performs the H2D copy.
-        device = torch.device('cpu')
+        # Meta-init flows keep deferred allocation instead of host buffers.
+        device = device if device.type == 'meta' else torch.device('cpu')
         self.cpu_resident = True
         if weight_type not in ('gate_up', 'down'):
             raise ValueError(f'Unknown weight type: {weight_type!r}')
@@ -207,10 +208,7 @@ class TmMoeMXFP4Weights(nn.Module):
             shard = loaded_weight.chunk(world_size, dim=chunk_axis)[rank]
 
         begin, end = self._half(shard_id)
-        if part == 'bias':
-            destination = param.data[local_expert_id, begin:end]
-        else:
-            destination = param.data[local_expert_id, begin:end]
+        destination = param.data[local_expert_id, begin:end]
         if tuple(shard.shape) != tuple(destination.shape):
             raise RuntimeError(f'MXFP4 routed-expert shard shape mismatch for expert={expert_id}, '
                                f'shard={shard_id}, part={part}: source={tuple(shard.shape)}, '
