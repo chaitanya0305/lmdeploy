@@ -213,9 +213,10 @@ def test_route_anchors_match_triton_fused_moe():
                                 renormalize=True)
         score = _kl(out, fp16_anchor)
         agreement = (out.argmax(-1) == fp16_anchor.argmax(-1)).float().mean().item()
-        print(f'TM vs triton fp16 fused_moe: KL={score:.3e} argmax={agreement:.3f}')
-        assert score <= KL_THRESHOLD, f'fp16 anchor KL {score:.3e} exceeds {KL_THRESHOLD}'
-        assert agreement >= ARGMAX_THRESHOLD, f'fp16 anchor argmax {agreement:.3f} below threshold'
+        assert score <= KL_THRESHOLD, f'fp16 anchor KL {score:.3e} exceeds {KL_THRESHOLD} ' \
+            f'(TM vs triton fp16 fused_moe: argmax={agreement:.3f})'
+        assert agreement >= ARGMAX_THRESHOLD, \
+            f'fp16 anchor argmax {agreement:.3f} below threshold (KL={score:.3e})'
 
         # Anchor 2: the packed g32 kernel on the same source weights.
         from lmdeploy.pytorch.kernels.cuda.compressed_tensors_w4a16 import fused_moe_w4a16
@@ -258,12 +259,12 @@ def test_route_anchors_match_triton_fused_moe():
         )
         score = _kl(out, packed_anchor)
         agreement = (out.argmax(-1) == packed_anchor.argmax(-1)).float().mean().item()
-        print(f'TM(g128) vs triton w4a16(g32): KL={score:.3e} argmax={agreement:.3f}')
         # The two backends quantize at different granularities, so the diff
         # carries both quant errors. KL gates the route; the argmax metric
         # stays on same-format comparisons (the reference gate above),
         # where near-tied raw outputs do not flip under format noise.
-        assert score <= KL_THRESHOLD, f'g32 anchor KL {score:.3e} exceeds {KL_THRESHOLD}'
+        assert score <= KL_THRESHOLD, f'g32 anchor KL {score:.3e} exceeds {KL_THRESHOLD} ' \
+            f'(TM(g128) vs triton w4a16(g32): argmax={agreement:.3f})'
     finally:
         impl._release()
         torch.cuda.empty_cache()
