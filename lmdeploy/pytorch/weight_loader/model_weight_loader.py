@@ -69,10 +69,10 @@ def _validate_weight_shape_expected(prefix: str, shape_tensor: torch.Tensor, exp
     try:
         dims = (int(shape_tensor[0]), int(shape_tensor[1]))
     except (IndexError, TypeError, ValueError) as e:
-        raise ValueError(f'{prefix}.weight_shape must hold the unpacked [k, n] geometry') from e
+        raise ValueError(f'{prefix.rstrip(".")}.weight_shape must hold the unpacked [k, n] geometry') from e
     out_features, k_total = expected
     if dims not in ((k_total, out_features), (out_features, k_total)):
-        raise ValueError(f'{prefix}: weight_shape {dims} does not match packed weights {expected}')
+        raise ValueError(f'{prefix.rstrip(".")}: weight_shape {dims} does not match packed weights {expected}')
 
 
 def _validate_weight_shape(prefix: str, shape_tensor: torch.Tensor, packed: torch.Tensor):

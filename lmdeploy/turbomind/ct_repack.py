@@ -63,6 +63,10 @@ import os
 
 import torch
 
+from lmdeploy.utils import get_logger
+
+logger = get_logger('lmdeploy')
+
 AWQ_NIBBLE_ORDER = (0, 4, 1, 5, 2, 6, 3, 7)
 CT_SYMMETRIC_ZERO = 8
 
@@ -164,6 +168,10 @@ def ct_to_awq(weight_packed: torch.Tensor,
     n, k8 = weight_packed.shape
     k = k8 * 8
     g = weight_scale.shape[1]
+    if n % 8 != 0:
+        raise ValueError(
+            f'ct_to_awq requires weight_packed rows n divisible by 8, got n={n} '
+            f'(weight_packed shape {tuple(weight_packed.shape)})')
     if weight_scale.shape[0] != n or k != g * GROUP_SIZE:
         raise ValueError(
             f'shape mismatch: weight_packed {tuple(weight_packed.shape)}, weight_scale {tuple(weight_scale.shape)}')
@@ -247,5 +255,5 @@ def convert_checkpoint(src: str, dst: str, verify: bool = False):
     with open(os.path.join(dst, 'config.json'), 'w') as f:
         json.dump(out_config, f, indent=2)
     note = '' if worst is None else f', worst roundtrip err {worst}'
-    print(f'converted {len(names)} shards to {dst}{note}')
+    logger.info(f'converted {len(names)} shards to {dst}{note}')
     return len(names), worst

@@ -2003,7 +2003,6 @@ class BaseModelAgent:
 
     def _renamed_update_weights(self, weights, target):
         """Rename one update stream for ``target``, translating ct keys."""
-        renamed = ModelWeightLoader._rename_weights_iterator(weights, target)
         if self._ct_normalize():
             # One staging state spans the whole update transaction: a module
             # may arrive split across buckets. Tensors handed to the
@@ -2012,7 +2011,10 @@ class BaseModelAgent:
             # leftovers and resets the state when the update finishes.
             if self._ct_normalize_state is None:
                 self._ct_normalize_state = new_ct_normalize_state()
-            renamed = normalize_ct_weights(renamed, self._ct_normalize_state)
+            renamed = normalize_ct_weights(weights, self._ct_normalize_state)
+            renamed = ModelWeightLoader._rename_weights_iterator(renamed, target)
+        else:
+            renamed = ModelWeightLoader._rename_weights_iterator(weights, target)
         return list(renamed)
 
     def _load_updated_weight_bucket(self, weights: list[tuple[str, torch.Tensor]], op_name: str):
