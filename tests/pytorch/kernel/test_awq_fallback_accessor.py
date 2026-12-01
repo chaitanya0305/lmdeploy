@@ -37,9 +37,23 @@ def _random_awq(seed=0):
     return qweight, scales, qzeros
 
 
+def _unpack_awq_gemm(x):
+    """Pure-torch copy of
+    ``lmdeploy.turbomind.weight_format._unpack_awq_gemm``.
+
+    Kept local so this suite never imports the native TurboMind extension.
+    """
+    xs = []
+    for _ in range(8 if x.dtype == torch.int32 else 2):
+        xs.append((x & 15).to(torch.uint8))
+        x = x >> 4
+    order = [0, 4, 1, 5, 2, 6, 3, 7]
+    ys = [xs[i] for i in order]
+    return torch.stack(ys, dim=-1).view(*x.shape[:-1], -1)
+
+
 def _manual_weight(qweight, qzeros, scales):
     """First-principles AWQ dequant (kernel nibble order), zero point 0."""
-    from lmdeploy.turbomind.weight_format import _unpack_awq_gemm
     codes = _unpack_awq_gemm(qweight).float()  # [K, N]
     zeros = _unpack_awq_gemm(qzeros).float()  # [G, N]
     w = (codes - zeros.repeat_interleave(GROUP, dim=0)) * scales.float().repeat_interleave(GROUP, dim=0)
