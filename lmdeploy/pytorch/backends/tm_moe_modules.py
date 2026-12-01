@@ -32,8 +32,10 @@ class FusedMoETmW4A16Impl(ABC):
         """Pack the canonical AWQ expert tensors into the TurboMind channel.
 
         Each argument stacks the whole rank-local expert set: ``qweight``
-        ``[E, K, N * 8]`` words for gate/up and ``[E, K, N]`` words for down,
-        with matching ``scales`` and ``qzeros``. The gate half of gate_up sits
+        ``[E, K, N // 8]`` int32 words for gate/up and ``[E, K, N // 8]``
+        int32 words for down (each word stores 8 int4 values, so the word
+        count is ``N // 8``), with matching ``scales`` ``[E, K, N]`` and
+        packed ``qzeros`` ``[E, K, N // 8]``. The gate half of gate_up sits
         in the first ``N`` output channels, the up half in the second.
         """
         raise NotImplementedError

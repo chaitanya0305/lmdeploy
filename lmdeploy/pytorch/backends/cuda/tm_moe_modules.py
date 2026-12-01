@@ -25,8 +25,6 @@ from typing import TYPE_CHECKING
 import torch
 
 from lmdeploy.pytorch import envs as _envs
-from lmdeploy.pytorch.kernels.cuda.activation import silu_and_mul
-from lmdeploy.pytorch.kernels.cuda.moe.fused_moe import _get_sorted_idx, moe_reduce
 from lmdeploy.utils import get_logger
 
 from ..tm_moe_modules import FusedMoETmW4A16BuildSpec, FusedMoETmW4A16Impl
@@ -78,6 +76,11 @@ def blocked_route(topk_ids: torch.Tensor, num_experts: int):
     if topk_ids.shape[1] > num_experts:
         raise ValueError(f'topk_ids.size(1) must be <= num_experts, but got top_k={topk_ids.shape[1]} '
                          f'and num_experts={num_experts}')
+    # Deferred: the fused_moe module imports triton kernels at module scope
+    # and fails on CPU-only installs; blocked_route() must stay importable
+    # so the CPU-legal probe can run.
+    from lmdeploy.pytorch.kernels.cuda.moe.fused_moe import _get_sorted_idx
+
     valid = (topk_ids >= 0) & (topk_ids < num_experts)
     # Park invalid routes behind the real experts. The sorter sees one extra
     # expert; the grouped GEMM never launches that block.
@@ -297,6 +300,11 @@ class TurbomindMoeW4A16Impl(FusedMoETmW4A16Impl):
             raise RuntimeError('update_weights() must run before forward (TM packed expert weights missing)')
         linear = self._linear
 
+        # Deferred like _get_sorted_idx in blocked_route: kernel modules
+        # import triton at module scope and fail on CPU-only installs.
+        from lmdeploy.pytorch.kernels.cuda.activation import silu_and_mul
+        from lmdeploy.pytorch.kernels.cuda.moe.fused_moe import moe_reduce
+
         if self.renormalize:
             topk_weights = topk_weights / topk_weights.sum(dim=-1, keepdim=True)
         if not topk_weights.is_contiguous():
@@ -333,10 +341,10 @@ class TurbomindMoeW4A16Impl(FusedMoETmW4A16Impl):
         exec2 = linear.get_exec_plan(inter, self._w_down, offsets=offsets)
         slot_out, _ = linear.forward_moe(inter, self._w_down, exec_plan=exec2, offsets=offsets)
 
-        # Un-permute slot-major rows to flat route order. Skip sentinels land
-        # in the block behind offsets[-1] that no kernel wrote, so zero them
-        # before the weighted reduce.
-        expert_out = torch.zeros((slots, self.hidden_dim), dtype=slot_out.dtype, device=slot_out.device)
+        # sorted_routes is the inverse permutation of the slot layout, so
+        # index_copy_ writes every row; masked_fill_ then zeroes the skip
+        # sentinels. No slot can stay unwritten, so empty is safe.
+        expert_out = torch.empty((slots, self.hidden_dim), dtype=slot_out.dtype, device=slot_out.device)
         expert_out.index_copy_(0, sorted_routes, slot_out)
         expert_out = expert_out.view(num_tokens, self.top_k, self.hidden_dim)
         expert_out.masked_fill_(~valid.unsqueeze(-1), 0)
