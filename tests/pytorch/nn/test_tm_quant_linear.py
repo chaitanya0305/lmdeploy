@@ -5,54 +5,30 @@ Kernel-level numeric proof on SM86: checkpoint-layout bundles packed through
 the PT route reconstruct the fp32 reference. Loader tests cover the
 checkpoint-suffix parameter names and the per-shard global-scale routing.
 """
+import sys
+from pathlib import Path
+
 import pytest
 import torch
 
 from lmdeploy.pytorch.nn.linear.tm_quant import MergedTmQuantLinear, QKVTmQuantLinear, TmQuantLinear
 
-pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA not available')
+sys.path.insert(0, str(Path(__file__).parents[2] / 'turbomind'))
+from nvfp4_reference import _dequant_nvfp4_core, _quantize_nvfp4_core  # noqa: E402
 
-_E2M1_VALUES = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
+pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA not available')
 
 
 def _dequant_nvfp4(codes_packed: torch.Tensor, scales: torch.Tensor, global_scale: torch.Tensor) -> torch.Tensor:
     """Fp32 reconstruction of a raw NVFP4 bundle -> [N, K]."""
-    n, k2 = codes_packed.shape
-    lo = (codes_packed & 0xF).long()
-    hi = (codes_packed >> 4).long()
-    table = torch.tensor(_E2M1_VALUES, device=codes_packed.device)
-    v_lo = table[lo & 0x7] * torch.where((lo & 8) > 0, -1.0, 1.0)
-    v_hi = table[hi & 0x7] * torch.where((hi & 8) > 0, -1.0, 1.0)
-    codes = torch.stack((v_lo, v_hi), dim=-1).view(n, k2 * 2)
-    expanded = scales.float().repeat_interleave(16, dim=-1)
-    return codes * expanded / global_scale
+    return _dequant_nvfp4_core(codes_packed, scales, global_scale)
 
 
 def _quantize_nvfp4(w_dense: torch.Tensor):
-    """Quantize a [N, K] dense weight to the raw checkpoint bundle.
-
-    Follows the compressed-tensors nvfp4-pack-quantized convention (same
-    construction as the TM-side native test; keep the copies in lockstep):
-    per-tensor global scale is the divisor ``2688 / amax_w``, e4m3 block
-    scales ``448 * amax_g / amax_w``, two codes per byte with the even
-    index in the low nibble.
-    """
-    n, k = w_dense.shape
-    groups = w_dense.view(n, k // 16, 16)
-    amax_w = w_dense.abs().amax().clamp_min(1e-8)
-    scale = (groups.abs().amax(dim=-1, keepdim=True) * (448.0 / amax_w)).clamp_max(448.0)
-    scale = scale.to(torch.float8_e4m3fn).float()
-    # codes = round(w * gs / scale); the raw ``groups / scale`` (the
-    # historical bug) collapses every magnitude code onto zero.
-    scaled = groups * ((2688.0 / amax_w) / scale)
-
-    grid = torch.tensor(_E2M1_VALUES, device=w_dense.device)
-    mag = torch.argmin((scaled.unsqueeze(-1) - grid).abs(), dim=-1)
-    sign = (scaled < 0).to(torch.uint8)
-    codes = ((mag.to(torch.uint8) & 0x7) | (sign << 3)).view(n, k)
-    bits = codes[..., 0::2] | (codes[..., 1::2] << 4)
-    global_scale = (2688.0 / amax_w).float()
-    return bits, scale.view(n, k // 16).to(torch.float8_e4m3fn), global_scale
+    """Quantize a [N, K] dense weight to the raw checkpoint bundle (fp8
+    scales)."""
+    bits, scale, global_scale = _quantize_nvfp4_core(w_dense)
+    return bits, scale.to(torch.float8_e4m3fn), global_scale
 
 
 class TestNvfp4Linear:

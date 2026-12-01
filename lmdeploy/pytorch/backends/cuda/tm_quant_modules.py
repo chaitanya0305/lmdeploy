@@ -194,7 +194,17 @@ class TurbomindQuantLinearImpl(LinearW4A16Impl):
 
         # The kernel has no epilogue bias. Add it per layer in python.
         if biases is not None and any(bias is not None for bias in biases):
-            bias = torch.cat([bias for bias in biases])
+            # The kernel has no epilogue bias and each bias matches one
+            # out-slice of the concatenated output, so a None entry must be
+            # substituted with a zero vector of the matching slice width to
+            # keep the fused bias aligned.
+            slices = []
+            for shard_out, shard_bias in zip(outs, biases):
+                if shard_bias is None:
+                    slices.append(shard_out.new_zeros(shard_out.shape[-1]))
+                else:
+                    slices.append(shard_bias)
+            bias = torch.cat(slices)
             out = out + bias
 
         out = out.reshape(in_shape[:-1] + (self.out_features,))

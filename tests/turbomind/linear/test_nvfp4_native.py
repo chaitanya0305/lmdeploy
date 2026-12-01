@@ -1,6 +1,6 @@
-from __future__ import annotations
-
 import math
+import sys
+from pathlib import Path
 
 import pytest
 import torch
@@ -10,56 +10,20 @@ from lmdeploy import turbomind
 if not turbomind.is_available():
     pytest.skip('TurboMind is not built', allow_module_level=True)
 
-from lmdeploy.turbomind.weight_format import NVFP4Format
+sys.path.insert(0, str(Path(__file__).parents[2] / 'turbomind'))
+from nvfp4_reference import _E2M1_VALUES, _dequant_nvfp4_core, _quantize_nvfp4_core  # noqa: E402
 
-_E2M1_VALUES = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
+from lmdeploy.turbomind.weight_format import NVFP4Format
 
 
 def _quantize_nvfp4(w_dense: torch.Tensor):
-    """Quantize a [N, K] dense weight to NVFP4 (raw checkpoint layout).
-
-    Follows the compressed-tensors nvfp4-pack-quantized convention: the
-    per-tensor ``weight_global_scale`` is the divisor ``2688 / amax_w`` and
-    the e4m3 block scales are ``448 * amax_g / amax_w`` (<= 448), so the
-    reconstruction is ``codes * scales / global_scale == codes * amax_g/6``.
-    Keep in lockstep with tests/pytorch/nn/test_tm_quant_linear.py.
-    """
-    n, k = w_dense.shape
-    groups = w_dense.view(n, k // 16, 16)
-    amax_w = w_dense.abs().amax().clamp_min(1e-8)
-    scale = (groups.abs().amax(dim=-1, keepdim=True) * (448.0 / amax_w)).clamp_max(448.0)
-    scale = scale.to(torch.float8_e4m3fn).float()  # quantize the scale itself
-    # codes = round(w * global_scale / scale): the fp4 grid covers [-6, 6]
-    # regardless of the weight amplitude. Dividing by the raw scale alone
-    # (the historical bug) collapses everything but amax_w ~ 2688 weights
-    # onto the zero code and makes the reconstruction vacuous.
-    scaled = groups * ((2688.0 / amax_w) / scale)
-
-    grid = torch.tensor(_E2M1_VALUES, device=w_dense.device)
-    mag = torch.argmin((scaled.unsqueeze(-1) - grid).abs(), dim=-1)  # [N, K/16, 16]
-    sign = (scaled < 0).to(torch.uint8)
-    codes = (mag.to(torch.uint8) & 0x7) | (sign << 3)  # [N, K/16, 16]
-
-    codes = codes.view(n, k)
-    # Two codes per byte: even k in the low nibble, odd k in the high nibble.
-    bits = codes[..., 0::2] | (codes[..., 1::2] << 4)  # [N, K/2] uint8
-
-    global_scale = (2688.0 / amax_w).float()
-    return bits, scale.view(n, k // 16), global_scale
+    """Quantize a [N, K] dense weight to NVFP4 (raw checkpoint layout)."""
+    return _quantize_nvfp4_core(w_dense)
 
 
 def _dequant_nvfp4(bits: torch.Tensor, scale: torch.Tensor, global_scale: torch.Tensor) -> torch.Tensor:
-    """First-principles fp32 reconstruction: codes * scales / global_scale."""
-    n, k2 = bits.shape
-    lo = (bits & 0xF).long()
-    hi = (bits >> 4).long()
-    codes = torch.stack((lo, hi), dim=-1).view(n, k2 * 2)  # [N, K]
-    mag = codes & 0x7
-    sign = torch.where((codes & 0x8) != 0, -1.0, 1.0)
-    grid = torch.tensor(_E2M1_VALUES)
-    values = grid[mag] * sign  # [N, K]
-    scales = scale.repeat_interleave(16, dim=-1)  # [N, K]
-    return (values * scales / global_scale).t().contiguous()  # [K, N]
+    """First-principles fp32 reconstruction: codes * scales / global_scale -> [K, N]."""
+    return _dequant_nvfp4_core(bits, scale, global_scale).t().contiguous()
 
 
 def test_split_qkv_passes_global_scale_through():

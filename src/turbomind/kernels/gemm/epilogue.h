@@ -430,7 +430,11 @@ struct Epilogue_ {
 
         if (param.global_scale.ptr) {
             const MatrixData g            = resolve<float, kMode>(param.global_scale, tile_offset.w);
-            const float      global_scale = __ldg((const float*)g.ptr.ptr);
+            float            global_scale = 0.f;
+            if (threadIdx.x % WARP_SIZE == 0) {
+                global_scale = __ldg((const float*)g.ptr.ptr);
+            }
+            global_scale = __shfl_sync(0xffffffffu, global_scale, 0);
             PRAGMA_UNROLL
             for (int s = 0; s < S; ++s) {
                 PRAGMA_UNROLL

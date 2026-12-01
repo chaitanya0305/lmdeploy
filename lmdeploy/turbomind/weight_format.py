@@ -505,6 +505,9 @@ class NVFP4Format(WeightFormat):
             return False
         if global_scale is None:
             return False
+        # finalize() needs a single finite per-tensor scalar.
+        if global_scale.numel() != 1:
+            return False
         # Every byte holds two 4-bit codes; every group of 16 shares one scale.
         return weight.numel() * 2 == scales.numel() * self.block_in
 
