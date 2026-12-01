@@ -46,13 +46,21 @@ def _is_sequential_g_idx(tensor: torch.Tensor) -> bool:
     """Whether a ``g_idx`` buffer maps groups in identity order.
 
     AutoGPTQ registers ``arange(K) // group_size`` even without act-order,
-    so a non-decreasing run of consecutive group indices starting at zero is
-    the identity mapping. Anything else is real act-order reordering.
+    so ``K`` equally sized, consecutive group runs starting at zero are the
+    identity mapping; inside a run the adjacent differences are zero.
+    Anything else is real act-order reordering.
     """
     if tensor.numel() == 0 or tensor.ndim != 1:
         return False
     flat = tensor.flatten().long().cpu()
-    return bool((flat[0] == 0).all()) and bool(((flat[1:] - flat[:-1]) == 1).all())
+    nonzero = torch.nonzero(flat)
+    # The run length is the index of the first nonzero group index (numel
+    # when every channel shares group 0); a nonzero leading entry cannot be
+    # the identity mapping at all.
+    run_len = int(nonzero[0].item()) if nonzero.numel() > 0 else flat.numel()
+    if run_len == 0 or flat.numel() % run_len != 0:
+        return False
+    return bool((flat == torch.arange(flat.numel(), device=flat.device) // run_len).all())
 
 V2_SYMMETRIC_QZEROS_WORD = -2004318072  # 0x88888888 as a signed int32
 GROUP_SIZE = 128

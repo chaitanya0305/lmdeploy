@@ -431,7 +431,9 @@ def test_normalizer_consumes_sequential_g_idx():
     from lmdeploy.pytorch.weight_loader.model_weight_loader import normalize_gptq_weights
 
     shard = _gptq_shard('a.', seed=8)
-    identity = torch.arange(2, dtype=torch.int64)  # two groups, identity order
+    # Channel-sized identity mapping, as AutoGPTQ writes it: K=256 channels
+    # in group_size-128 runs (arange(K) // group_size).
+    identity = torch.arange(256) // 128
     out = dict(normalize_gptq_weights(iter(shard + [('a.g_idx', identity)])))
     assert set(out) == {'a.qweight', 'a.scales', 'a.qzeros'}
 
@@ -603,10 +605,11 @@ def test_convert_checkpoint_gathers_shards_and_rewrites_metadata(tmp_path):
     a = _gptq_shard('layers.0.mlp.down_proj.', seed=13)
     save_file({a[0][0]: a[0][1], 'lm_head.weight': torch.zeros(2)},
               str(src / 'model-00001.safetensors'))
-    # scales/qzeros of the same module live in the second shard; identity
-    # g_idx ships alongside, as AutoGPTQ writes it.
+    # scales/qzeros of the same module live in the second shard; the
+    # channel-sized identity g_idx ships alongside, as AutoGPTQ writes it
+    # (arange(K) // group_size for the K=256, group_size=128 shard).
     save_file({a[1][0]: a[1][1], a[2][0]: a[2][1],
-               'layers.0.mlp.down_proj.g_idx': torch.arange(2, dtype=torch.int64)},
+               'layers.0.mlp.down_proj.g_idx': torch.arange(256) // 128},
               str(src / 'model-00002.safetensors'))
     (src / 'model.safetensors.index.json').write_text(json.dumps({'weight_map': {}}))
     (src / 'config.json').write_text(json.dumps({
