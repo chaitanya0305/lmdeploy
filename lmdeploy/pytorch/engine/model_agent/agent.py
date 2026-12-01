@@ -2074,9 +2074,11 @@ class BaseModelAgent:
             self._ct_normalize_state = None
         if self._gptq_normalize_state is not None:
             # Flushed leftovers still carry data; feed them through the same
-            # load path the shard streams used. Staged tensors carry
-            # post-rename names already, so load them without renaming again,
-            # and flush each destination's leftovers only into its own model.
+            # load path the shard streams used. Staging happens before the
+            # rename pass (normalize-then-rename), so leftovers carry
+            # checkpoint names: translate them per destination exactly like
+            # the bucket path, and flush each destination's leftovers only
+            # into its own model.
             leftover = {
                 tag: list(finalize_gptq_weights(state, checkpoint_format=self._gptq_checkpoint_format()))
                 for tag, state in self._gptq_normalize_state.items()
@@ -2089,8 +2091,9 @@ class BaseModelAgent:
                 target = targets[tag]
                 if target is None or not tensors:
                     continue
+                renamed = ModelWeightLoader._rename_weights_iterator(tensors, target)
                 with torch.inference_mode():
-                    target.load_weights(iter(tensors))
+                    target.load_weights(iter(renamed))
         model = self.patched_model.get_model() if self.patched_model is not None else None
         spec_model = self.spec_agent.get_model()
         for target in filter(None, [model, spec_model]):
