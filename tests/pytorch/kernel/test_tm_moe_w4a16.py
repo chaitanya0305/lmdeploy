@@ -757,8 +757,8 @@ def test_ep2_rank_modules_match_tp_monolith(num_tokens):
         torch.cuda.synchronize()
 
         max_diff = (combined.float() - monolith_out.float()).abs().max().item()
-        print(f'EP2-vs-monolith tokens={num_tokens} split={int(split.sum())} max|diff|={max_diff:.3e}')
-        assert max_diff <= 1e-6, f'EP=2 partials diverge from the monolith by {max_diff:.3e}'
+        assert max_diff <= 1e-6, (f'EP=2 partials diverge from the monolith by {max_diff:.3e} '
+                                  f'(tokens={num_tokens} split={int(split.sum())})')
         torch.testing.assert_close(combined.float(), monolith_out.float(), atol=1e-6, rtol=1e-6)
     finally:
         for layer, rank_ctx in ((layer0, ctx0), (layer1, ctx1), (monolith, ctxm)):
@@ -812,9 +812,8 @@ def test_ep2_serves_top_k_above_local_experts():
         torch.cuda.synchronize()
 
         max_diff = (combined.float() - monolith_out.float()).abs().max().item()
-        print(f'EP2 surplus top_k=12 tokens={num_tokens} straddling={int(straddling.sum())} '
-              f'max|diff|={max_diff:.3e}')
-        assert max_diff <= 1e-6, f'EP=2 surplus partials diverge from the monolith by {max_diff:.3e}'
+        assert max_diff <= 1e-6, (f'EP=2 surplus partials diverge from the monolith by {max_diff:.3e} '
+                                  f'(tokens={num_tokens} straddling={int(straddling.sum())})')
         torch.testing.assert_close(combined.float(), monolith_out.float(), atol=1e-6, rtol=1e-6)
     finally:
         for layer, rank_ctx in ((layer0, ctx0), (layer1, ctx1), (monolith, ctxm)):
