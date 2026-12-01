@@ -772,6 +772,8 @@ def test_ep2_serves_top_k_above_local_experts():
     """EP=2 over 16 experts with top_k=12 > num_local=8: surplus foreign routes
     park in the skip block, each rank serves its local subset, and the summed
     partials still match the 16-expert monolith within 1e-6."""
+    if not torch.cuda.is_available():
+        pytest.skip('requires CUDA')
     device = torch.device('cuda')
     num_experts, top_k, hidden, ffn, group = 16, 12, 256, 128, 128
 

@@ -50,8 +50,10 @@ class TmMoeWeights(nn.Module):
         # CPU-direct packing: the rank-local expert bytes are the CPU source
         # of truth. ``device`` is accepted for interface compatibility; these
         # parameters always live on the host and the channel's prepare_weight
-        # performs the H2D copy.
-        device = torch.device('cpu')
+        # performs the H2D copy. Meta-device init (deferred allocation) is
+        # honored so meta flows can construct the holder without CPU buffers.
+        if device.type != 'meta':
+            device = torch.device('cpu')
         self.cpu_resident = True
         if weight_type not in ('gate_up', 'down'):
             raise ValueError(f'Unknown weight type: {weight_type!r}')
