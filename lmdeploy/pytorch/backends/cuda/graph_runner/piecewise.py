@@ -523,13 +523,13 @@ class PiecewiseGraphPlan:
         plan."""
         frame_inputs = {} if frame_inputs is None else frame_inputs
         caller_stream = torch.cuda.current_stream(self._device)
-        if self._stream is not caller_stream:
+        if self._stream != caller_stream:
             self._stream.wait_stream(caller_stream)
         with torch.cuda.stream(self._stream), torch.inference_mode():
             bind(self._static_inputs)
             for step in self.steps:
                 step.run(frame_inputs)
-        if self._stream is not caller_stream:
+        if self._stream != caller_stream:
             caller_stream.wait_stream(self._stream)
         return self.output
 
