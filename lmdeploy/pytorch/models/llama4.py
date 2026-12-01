@@ -787,7 +787,7 @@ class Llama4VisionModel(nn.Module):
         self.layernorm_post = nn.LayerNorm(self.hidden_size, dtype=dtype, device=device)
 
         # encoders
-        self.model = Llama4VisionEncoder(config, prefix='model.', dtype=dtype, device=device)
+        self.model = Llama4VisionEncoder(config, prefix='model', dtype=dtype, device=device)
         self.vision_adapter = Llama4VisionPixelShuffleMLP(config, prefix=add_prefix('vision_adapter', ''),
                                                           dtype=dtype,
                                                           device=device)
