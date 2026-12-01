@@ -230,7 +230,11 @@ def get_tm_config(model_path,
             # reference) vs 'config_group_0' (e.g. Ornith). Take the first.
             _groups = quant_config['config_groups']
             _first = _groups.get('group_0') or _groups.get(sorted(_groups)[0])
-            _format = _first['format']
+            _format = _first.get('format') or quant_config.get('format')
+            if _format is None:
+                raise ValueError(
+                    'compressed-tensors quant_config is missing `format`: '
+                    f'expected in config_groups entries or at the top level, got {quant_config}')
             _weights = _first['weights']
             if _format == 'float-quantized':
                 from lmdeploy.pytorch import envs as _pt_envs
