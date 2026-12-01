@@ -207,20 +207,21 @@ def get_tm_config(model_path,
         # weights are float-quantized 8-bit (i.e. FP8 in substance). The CT
         # branch below validates the actual bit-width.
         _fmt = engine_config.model_format
-        assert _fmt is None or _fmt == quant_method or (
-            _fmt == 'fp8' and quant_method == 'compressed-tensors'
-        ), (f'mismatched quant method: user input "{_fmt}" '
-            f'vs model quant_config "{quant_method}"')
-        assert not group_size or group_size == _group_size, (
-            f'mismatched quant group size: user input "{group_size}" '
-            f'vs model quant_config "{_group_size}"')
+        if not (_fmt is None or _fmt == quant_method or
+                (_fmt == 'fp8' and quant_method == 'compressed-tensors')):
+            raise ValueError(f'mismatched quant method: user input "{_fmt}" '
+                             f'vs model quant_config "{quant_method}"')
+        if group_size and group_size != _group_size:
+            raise ValueError(f'mismatched quant group size: user input "{group_size}" '
+                             f'vs model quant_config "{_group_size}"')
 
         _model_format = quant_method
         if quant_method == 'awq':
-            assert version == 'gemm', f'unsupported quant config: {quant_config}'
+            if version != 'gemm':
+                raise ValueError(f'unsupported quant config: {quant_config}')
         elif quant_method == 'gptq':
-            assert not quant_config.get('desc_act', False) and quant_config.get(
-                'sym', True), f'unsupported quant config: {quant_config}'
+            if quant_config.get('desc_act', False) or not quant_config.get('sym', True):
+                raise ValueError(f'unsupported quant config: {quant_config}')
         elif quant_method == 'fp8':
             pass
         elif quant_method == 'mxfp4':
