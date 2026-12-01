@@ -515,6 +515,12 @@ class TurbomindMoeMXFP4Impl(FusedMoETmMXFP4Impl):
         self.hidden_dim = hidden_dim
         self.ffn_dim = ffn_dim
         self.group_size = group_size
+        # The MXFP4 checkpoint contract and the TurboMind channel are fixed
+        # at 32 elements per scale group (e2m1 codes packed 16-per-byte
+        # lane, one e8m0 scale per 32 elements). Fail at construction rather
+        # than silently mismatching the packed layout if a future spec
+        # changes the group size.
+        assert group_size == 32, f'MXFP4 MoE requires group_size == 32, got {group_size}'
         self.renormalize = renormalize
         # The activation dtype the route probed with. The mxfp4 families
         # compute in bf16; the plan must be queried with the same dtype the
@@ -569,9 +575,9 @@ class TurbomindMoeMXFP4Impl(FusedMoETmMXFP4Impl):
 
         The module stores checkpoint-native ``[E, N, K // 2]`` bytes; the
         format's normalize expects the two packed codes per byte exposed as
-        16 u4 lanes per group: ``[N, K // 32, 16]``.
+        16 u4 lanes per group: ``[N, K // group_size, 16]``.
         """
-        groups = blocks.shape[-1] * 2 // 32
+        groups = blocks.shape[-1] * 2 // self.group_size
         return [blocks[expert].unflatten(-1, (groups, 16)) for expert in range(blocks.shape[0])]
 
     def _release(self):
@@ -767,6 +773,11 @@ class TurbomindMoeMXFP4Impl(FusedMoETmMXFP4Impl):
         """Run the routed experts on the blocked slot layout and reduce."""
         if self._w_down is None or (self._w13 is None and (self._w_gate is None or self._w_up is None)):
             raise RuntimeError('update_weights() must run before forward (TM packed expert weights missing)')
+        # Deferred like the W4A16 forward above: the kernel modules import
+        # triton at module scope and fail on CPU-only installs.
+        from lmdeploy.pytorch.kernels.cuda.activation import silu_and_mul
+        from lmdeploy.pytorch.kernels.cuda.moe.fused_moe import moe_reduce
+
         linear = self._linear
 
         if self.renormalize:
