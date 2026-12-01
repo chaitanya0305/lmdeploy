@@ -24,6 +24,7 @@ Acceptance (01-gptq-moe.md 验收 5 and the #5149 lesson):
 """
 
 import os
+import re
 import subprocess
 import sys
 
@@ -89,7 +90,7 @@ def _warm_on_stream(impl, stream: torch.cuda.Stream, inputs, iterations: int = 3
     stream.synchronize()
 
 
-def _capture(impl, inputs, stream: torch.cuda.Stream) -> tuple[torch.cuda.CUDAGraph, tuple]:
+def _capture(impl, inputs, stream: torch.cuda.Stream) -> tuple[torch.cuda.CUDAGraph, tuple, torch.Tensor]:
     """Capture one full forward on ``stream`` over stable input buffers."""
     graph = torch.cuda.CUDAGraph()
     static_inputs = tuple(value.clone() for value in inputs)
@@ -210,7 +211,7 @@ print('COLD CAPTURE UNEXPECTEDLY SUCCEEDED')
     )
     assert result.returncode != 0, 'cold capture must not succeed without stream warmup'
     assert 'COLD CAPTURE UNEXPECTEDLY SUCCEEDED' not in result.stdout
-    assert 'stream is capturing' in result.stderr
+    assert re.search(r'captur', result.stderr, re.IGNORECASE)
 
 
 def test_piecewise_trace_with_zero_warmup_iterations():

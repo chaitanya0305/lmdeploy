@@ -282,13 +282,15 @@ py::object ExportDLPack(const py::object& object, std::optional<std::uintptr_t> 
     if (!stream.has_value() || *stream == 0) {
         return object.attr("__dlpack__")();
     }
-    bool is_cuda = true;
+    bool is_cuda = false;
     if (py::hasattr(object, "__dlpack_device__")) {
         py::tuple device = object.attr("__dlpack_device__")();
         if (device.size() >= 1) {
             is_cuda = device[0].cast<int>() == static_cast<int>(DLDeviceType::kDLCUDA);
         }
     }
+    // Only producers that report kDLCUDA via __dlpack_device__ take the
+    // stream-aware export; everyone else keeps the legacy no-stream path.
     if (!is_cuda) {
         return object.attr("__dlpack__")();
     }

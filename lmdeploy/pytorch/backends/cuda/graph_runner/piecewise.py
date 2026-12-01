@@ -796,7 +796,7 @@ class PiecewiseGraphManager:
         """
         stream = self._stream if self._stream is not None else torch.cuda.current_stream()
         caller_stream = torch.cuda.current_stream()
-        if stream is not caller_stream:
+        if stream != caller_stream:
             stream.wait_stream(caller_stream)
         with torch.cuda.stream(stream):
             self._runtime.warmup(descriptor, kwargs)
