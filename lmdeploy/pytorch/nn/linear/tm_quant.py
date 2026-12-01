@@ -78,14 +78,17 @@ class TmQuantLinearMixin:
         host source of truth (single occupancy -- there is no device-side
         raw copy), and the channel's ``prepare_weight`` performs the H2D
         transform. Bias stays on the module device: forward adds it
-        python-side against device-resident activations.
+        python-side against device-resident activations. Meta-init flows
+        keep deferred allocation instead of forcing host buffers.
         """
-        pack_device = torch.device('cpu')
+        pack_device = device if device.type == 'meta' else torch.device('cpu')
         compute_dtype = _LANE_COMPUTE_DTYPE[self.lane]
         params: dict[str, torch.Tensor | None] = {}
         if self.lane == 'nvfp4':
-            assert in_features % 16 == 0, f'NVFP4 requires in_features % 16 == 0, got {in_features}'
-            assert out_features % 2 == 0, f'NVFP4 requires out_features % 2 == 0, got {out_features}'
+            if in_features % 16 != 0:
+                raise ValueError(f'NVFP4 requires in_features % 16 == 0, got {in_features}')
+            if out_features % 2 != 0:
+                raise ValueError(f'NVFP4 requires out_features % 2 == 0, got {out_features}')
             params['weight_packed'] = torch.empty((out_features, in_features // 2), dtype=torch.uint8,
                                                   device=pack_device)
             params['weight_scale'] = torch.empty((out_features, in_features // 16), dtype=_FP8_DTYPE,
@@ -93,8 +96,10 @@ class TmQuantLinearMixin:
             params['weight_global_scale'] = torch.full((self.num_shards, ), float('nan'), dtype=torch.float32,
                                                        device=pack_device)
         else:
-            assert in_features % 128 == 0, f'CT FP8 requires in_features % 128 == 0, got {in_features}'
-            assert out_features % 2 == 0, f'CT FP8 requires out_features % 2 == 0, got {out_features}'
+            if in_features % 128 != 0:
+                raise ValueError(f'CT FP8 requires in_features % 128 == 0, got {in_features}')
+            if out_features % 2 != 0:
+                raise ValueError(f'CT FP8 requires out_features % 2 == 0, got {out_features}')
             params['weight'] = torch.empty((out_features, in_features), dtype=_FP8_DTYPE, device=device)
             scale_cols = 1 if self._fp8_block_out == 1 else in_features // 128
             params['weight_scale'] = torch.empty((out_features, scale_cols), dtype=compute_dtype, device=device)

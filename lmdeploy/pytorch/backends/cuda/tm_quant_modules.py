@@ -73,6 +73,8 @@ class TurbomindQuantLinearImpl(LinearW4A16Impl):
         self._weights: list[Weight] = []
         self._plan = None
         self._published = False
+        self._ready_event: torch.cuda.Event | None = None
+        self._ready_waited = False
 
     def _release(self):
         weights, self._weights = self._weights, []
@@ -153,7 +155,12 @@ class TurbomindQuantLinearImpl(LinearW4A16Impl):
             torch.cuda.current_stream().synchronize()
         else:
             # Initial load: no forward is in flight while weights load, so
-            # the per-module sync is dropped.
+            # the per-module sync is dropped. Record the packing completion
+            # as an event instead; the consuming stream waits on it exactly
+            # once before its first use of the handles.
+            self._ready_event = torch.cuda.Event()
+            self._ready_event.record(torch.cuda.current_stream())
+            self._ready_waited = False
             self._published = True
 
         self._linear = linear
@@ -175,6 +182,12 @@ class TurbomindQuantLinearImpl(LinearW4A16Impl):
         linear = self._linear
         if not self._weights:
             raise RuntimeError('update_weights() must run before forward (TM packed weight missing)')
+        # Initial load publishes the packed handles while their packing
+        # kernels may still run on the loading stream. Wait on the recorded
+        # readiness event exactly once, before any kernel consumes them.
+        if self._ready_event is not None and not self._ready_waited:
+            self._ready_event.wait(torch.cuda.current_stream())
+            self._ready_waited = True
 
         in_shape = x.shape
         input_dtype = x.dtype
