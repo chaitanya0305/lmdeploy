@@ -45,10 +45,12 @@ def _dump_tiny_reference(tmp_path, tiny_dir):
 
 
 def _make_tiny_model(tmp_path, seed):
-    from lmdeploy.utils import get_model
+    from tests.pytorch.engine.golden_gate_support import cached_tokenizer_dir
     from tests.turbomind.tiny_ct import gen_tiny_ct_hf
 
-    tokenizer_src = get_model(HF_AWQ_MODEL)
+    tokenizer_src = cached_tokenizer_dir(HF_AWQ_MODEL)
+    if tokenizer_src is None:
+        pytest.skip(f'{HF_AWQ_MODEL} is not in the local HF cache')
     tiny_dir = os.path.join(str(tmp_path), f'tiny_ct_seed{seed}')
     gen_tiny_ct_hf(tiny_dir, tokenizer_src, seed=seed)
     return tiny_dir
