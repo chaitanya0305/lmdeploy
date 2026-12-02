@@ -14,8 +14,8 @@ agreement on the full vocabulary, truncated KL on the reference top-20
 support, and greedy agreement >= 0.8. Random weights carry no margin between
 top candidates, so a small KL can flip a later greedy tie.
 
-All weights are random; the tokenizer comes from the public AWQ checkpoint
-(HF/ModelScope cache). The suite touches no real local checkpoint.
+All weights are random; the tokenizer is downloaded through the configured
+model hub only when ``LMDEPLOY_RUN_W4A16_GOLDEN=1``.
 """
 
 import json
@@ -25,12 +25,16 @@ import zlib
 import pytest
 import torch
 
-from tests.pytorch.engine.golden_gate_support import cached_tokenizer_dir as _cached_tokenizer_dir
+from tests.pytorch.engine.golden_gate_support import model_dir
 
 HF_AWQ_MODEL = 'Qwen/Qwen2.5-0.5B-Instruct-AWQ'
+GOLDEN_ENV = 'LMDEPLOY_RUN_W4A16_GOLDEN'
 
-
-pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason='requires CUDA')
+pytestmark = [
+    pytest.mark.skipif(not torch.cuda.is_available(), reason='requires CUDA'),
+    pytest.mark.skipif(os.getenv(GOLDEN_ENV) != '1',
+                       reason=f'set {GOLDEN_ENV}=1 to download the golden model'),
+]
 
 NUM_EXPERTS = 8
 TOP_K = 2
@@ -172,12 +176,9 @@ def _make_tiny_moe_pair(tmp_path, seed: int):
 
     from tests.turbomind.tiny_ct import _vocab_size_from_tokenizer
 
-    # The engine encodes prompts with a real tokenizer at run time, so the
-    # helper cannot synthesize one. Never touch the network: skip when the
-    # tokenizer checkpoint is not already in the local HF cache.
-    tokenizer_src = _cached_tokenizer_dir(HF_AWQ_MODEL)
-    if tokenizer_src is None:
-        pytest.skip(f'{HF_AWQ_MODEL} is not in the local HF cache')
+    # The engine needs a real tokenizer. The module-level opt-in gate keeps
+    # model-hub access out of ordinary test runs.
+    tokenizer_src = model_dir(HF_AWQ_MODEL)
     vocab = _vocab_size_from_tokenizer(tokenizer_src)
     source = _source_weights(vocab)
     quantized_suffixes = tuple(f'.{key}' for key in (
