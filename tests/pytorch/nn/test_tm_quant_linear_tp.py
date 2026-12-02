@@ -14,7 +14,11 @@ import lmdeploy.pytorch.nn.linear.base as linear_base
 import lmdeploy.pytorch.nn.linear.tm_quant as tm_quant_module
 import lmdeploy.pytorch.nn.linear.utils as linear_utils
 from lmdeploy.pytorch.config import TPMode
-from lmdeploy.pytorch.nn.linear.tm_quant import MergedTmQuantLinear, QKVTmQuantLinear
+from lmdeploy.pytorch.nn.linear.tm_quant import (
+    MergedTmQuantLinear,
+    QKVTmQuantLinear,
+    TmQuantLinear,
+)
 
 
 class _StubImpl:
@@ -78,6 +82,22 @@ def _load_shard(module, bits, scale, shard_id):
     module.weight_loader(module.weight_packed, bits, shard_id)
     module.weight_loader(module.weight_scale, scale, shard_id)
 
+
+
+def test_plain_colwise_tp_uses_allocation_boundary(monkeypatch):
+    _patch_rank_ctx(monkeypatch, tp=2, rank=0)
+    module = TmQuantLinear(256, 264, lane='nvfp4', bias=False,
+                           device=torch.device('cpu'), colwise=True, is_tp=True)
+    packed = torch.arange(264, dtype=torch.uint8).reshape(264, 1).expand(264, 128)
+    scales = torch.arange(264, dtype=torch.float32).reshape(264, 1).expand(264, 16)
+    scales = scales.to(torch.float8_e4m3fn)
+
+    module.weight_loader(module.weight_packed, packed)
+    module.weight_loader(module.weight_scale, scales)
+
+    assert module.weight_packed.shape[0] == 136
+    assert torch.equal(module.weight_packed, packed[:136])
+    assert torch.equal(module.weight_scale, scales[:136])
 
 class TestMergedTpPartitionedOnce:
 

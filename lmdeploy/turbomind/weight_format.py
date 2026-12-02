@@ -556,7 +556,10 @@ class NVFP4Format(WeightFormat):
                 'epilogue scale would be garbage')
         if bool((gs == 0).any()):
             raise ValueError('NVFP4 global_scale must be non-zero before reciprocal conversion')
-        tensors['global_scale'] = torch.reciprocal(gs.reshape(1))
+        reciprocal = torch.reciprocal(gs.reshape(1))
+        if not bool(torch.isfinite(reciprocal).all()):
+            raise ValueError('NVFP4 global_scale reciprocal is not finite; divisor magnitude is unusable')
+        tensors['global_scale'] = reciprocal
         return tensors
 
     def pack(self, tensor: Tensor, kind: str) -> PackedTensor:

@@ -304,7 +304,7 @@ class TmQuantLinear(TmQuantLinearMixin, LinearBase):
                 weight = chunk_aligned(loaded_weight, world_size, 0, 8)[rank]
                 return default_weight_loader(param, weight)
             # weight / packed weight / scale rows split by output channels
-            weight = chunk_aligned(loaded_weight, world_size, 0, 1)[rank]
+            weight = chunk_aligned(loaded_weight, world_size, 0, 8)[rank]
             return default_weight_loader(param, weight)
 
         # rowwise: the input dim splits, per-channel scales stay whole.

@@ -126,6 +126,10 @@ def test_nvfp4_finalize_rejects_gs_less_bundle_loudly():
     with pytest.raises(ValueError, match='non-zero'):
         fmt.finalize(zero)
 
+    subnormal = dict(tensors, global_scale=torch.tensor([1e-45], dtype=torch.float32))
+    with pytest.raises(ValueError, match='reciprocal.*not finite'):
+        fmt.finalize(subnormal)
+
 
 def test_nvfp4_dequant_e2m1_table():
     fmt = NVFP4Format()
