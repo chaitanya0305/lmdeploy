@@ -42,6 +42,7 @@ from .utils.cudagraph import CudaGraphMixin
 
 _AWQ_NIBBLE_INVERSE = tuple(AWQ_NIBBLE_ORDER.index(index) for index in range(8))
 
+
 def _permute_mla_rotary_weight(name: str, weight: torch.Tensor, head_dim: int,
                                pe_dim_offset: int, device: torch.device,
                                scale_block_out: int = 1) -> torch.Tensor:

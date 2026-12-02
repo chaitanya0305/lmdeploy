@@ -220,6 +220,22 @@ def test_custom_gateup_sources_follow_checkpoint_names():
 
 
 @cuda_required
+def test_custom_gateup_sources_match_non_default_fused_module_names():
+    """DeepSeek-V4 fuses ``w1``/``w3`` into ``w13``; source rules must still
+    apply."""
+    from lmdeploy.pytorch.nn.linear import build_gateup_linear
+
+    prefix = 'layers.0.ffn.shared_experts.w13'
+    ignored = ['layers.0.ffn.shared_experts.w1', 'layers.0.ffn.shared_experts.w3']
+    quant_config = _ct_quant_config(ignored)
+    with build_model_context(BuildModelContext(quant_config=quant_config)):
+        gate_up = build_gateup_linear(128, [256, 256], bias=False,
+                                      device=torch.device('cuda'), quant_config=quant_config.hf_quant_config,
+                                      prefix=prefix, source_suffixes=['w1', 'w3'])
+    assert isinstance(gate_up, BaseLinear)
+
+
+@cuda_required
 def test_physical_gateup_ignores_synthetic_source_rules():
     from lmdeploy.pytorch.nn.linear import build_gateup_linear
 

@@ -620,7 +620,7 @@ def build_gateup_linear(
     if quant_config is not None and not fused_source:
         quant_config_obj = get_build_model_context().quant_config
         source_suffixes = source_suffixes or ['gate_proj', 'up_proj']
-        source_decisions = _fused_source_decisions(quant_config_obj, prefix, 'gate_up_proj', source_suffixes)
+        source_decisions = _fused_source_decisions(quant_config_obj, prefix, prefix.rsplit('.', 1)[-1], source_suffixes)
         if source_decisions is not None and all(decision is None for decision in source_decisions):
             quant_config = None
 
