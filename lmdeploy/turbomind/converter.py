@@ -182,6 +182,19 @@ def _resolve_dtype(requested: str, hf_model_cfg,
     return dtype
 
 
+def _validate_model_format_request(requested: str | None,
+                                   quant_method: str,
+                                   ct_format: str | None = None) -> None:
+    """Require a direct format match or the FP8/float-quantized alias."""
+    if requested is None or requested == quant_method:
+        return
+    if (requested == 'fp8' and quant_method == 'compressed-tensors'
+            and ct_format == 'float-quantized'):
+        return
+    raise ValueError(f'mismatched quant method: user input "{requested}" '
+                     f'vs model quant_config "{quant_method}"')
+
+
 def get_tm_config(model_path,
                   engine_config: TurbomindEngineConfig,
                   group_size: int = None,
@@ -203,14 +216,18 @@ def get_tm_config(model_path,
         quant_method = quant_config.get('quant_method')
         _group_size = int(quant_config.get('group_size', 0))
         version = quant_config.get('version')
-        # Allow --model-format fp8 for compressed-tensors checkpoints whose
-        # weights are float-quantized 8-bit (i.e. FP8 in substance). The CT
-        # branch below validates the actual bit-width.
         _fmt = engine_config.model_format
-        if not (_fmt is None or _fmt == quant_method or
-                (_fmt == 'fp8' and quant_method == 'compressed-tensors')):
-            raise ValueError(f'mismatched quant method: user input "{_fmt}" '
-                             f'vs model quant_config "{quant_method}"')
+        _ct_group = None
+        _ct_format = None
+        if quant_method == 'compressed-tensors':
+            groups = quant_config['config_groups']
+            _ct_group = groups.get('group_0') or groups.get(sorted(groups)[0])
+            _ct_format = _ct_group.get('format') or quant_config.get('format')
+            if _ct_format is None:
+                raise ValueError(
+                    'compressed-tensors quant_config is missing `format`: '
+                    f'expected in config_groups entries or at the top level, got {quant_config}')
+        _validate_model_format_request(_fmt, quant_method, _ct_format)
         if group_size and group_size != _group_size:
             raise ValueError(f'mismatched quant group size: user input "{group_size}" '
                              f'vs model quant_config "{_group_size}"')
@@ -228,14 +245,9 @@ def get_tm_config(model_path,
             _group_size = 32
         elif quant_method == 'compressed-tensors':
             # Group keys differ across tools: 'group_0' (compressed-tensors
-            # reference) vs 'config_group_0' (e.g. Ornith). Take the first.
-            _groups = quant_config['config_groups']
-            _first = _groups.get('group_0') or _groups.get(sorted(_groups)[0])
-            _format = _first.get('format') or quant_config.get('format')
-            if _format is None:
-                raise ValueError(
-                    'compressed-tensors quant_config is missing `format`: '
-                    f'expected in config_groups entries or at the top level, got {quant_config}')
+            # reference) vs 'config_group_0' (e.g. Ornith).
+            _first = _ct_group
+            _format = _ct_format
             _weights = _first['weights']
             if _format == 'float-quantized':
                 from lmdeploy.pytorch import envs as _pt_envs

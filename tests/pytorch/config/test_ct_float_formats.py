@@ -159,10 +159,11 @@ class TestResolveCtFp8Layout:
         assert _resolve_ct_fp8_layout(_FP8_BLOCK_CONFIG['config_groups']['group_0']['weights']) == \
             (8, None, True, 'float-quantized')
 
-    def test_legacy_group_128(self):
+    def test_rejects_groupwise_128(self):
         weights = dict(_FP8_BLOCK_CONFIG['config_groups']['group_0']['weights'])
-        weights.update(strategy='tensor_group', group_size=128, block_structure=None)
-        assert _resolve_ct_fp8_layout(weights) == (8, 128, True, 'float-quantized')
+        weights.update(strategy='group', group_size=128, block_structure=None)
+        with pytest.raises(ValueError, match='groupwise'):
+            _resolve_ct_fp8_layout(weights)
 
     def test_rejects_unsupported_block_structure(self):
         weights = dict(_FP8_BLOCK_CONFIG['config_groups']['group_0']['weights'])
