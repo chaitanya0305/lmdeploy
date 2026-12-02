@@ -251,6 +251,8 @@ class FusedMoETmMXFP4(FusedMoEBase):
         act_func=None,
     ):
         device = device or torch.device('cpu')
+        # Callers may pass a device string; normalize before any .type read.
+        device = torch.device(device) if not isinstance(device, torch.device) else device
         dtype = dtype or torch.bfloat16
         if dtype not in (torch.float16, torch.bfloat16):
             raise ValueError(f'TurboMind MXFP4 requires a 16-bit floating dtype, got {dtype}')
