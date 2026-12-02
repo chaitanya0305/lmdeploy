@@ -207,7 +207,6 @@ print('COLD CAPTURE UNEXPECTEDLY SUCCEEDED')
         capture_output=True,
         text=True,
         timeout=180,
-        env={**os.environ, 'LMDEPLOY_USE_MODELSCOPE': 'true'},
     )
     assert result.returncode != 0, 'cold capture must not succeed without stream warmup'
     assert 'COLD CAPTURE UNEXPECTEDLY SUCCEEDED' not in result.stdout
