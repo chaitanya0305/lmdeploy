@@ -203,3 +203,50 @@ def test_mixed_fused_source_decisions_raise(ignore):
     with build_model_context(BuildModelContext(quant_config=quant_config)), \
          pytest.raises(ValueError, match='self_attn.qkv_proj|mlp.gate_up_proj'):
         LlamaForCausalLM(config, StepContextManager(), dtype=torch.float16, device=torch.device('cuda'))
+
+
+@cuda_required
+def test_custom_gateup_sources_follow_checkpoint_names():
+    from lmdeploy.pytorch.nn.linear import build_gateup_linear
+
+    prefix = 'model.layers.0.mlp.gate_up_proj'
+    ignored = ['model.layers.0.mlp.w1', 'model.layers.0.mlp.w3']
+    quant_config = _ct_quant_config(ignored)
+    with build_model_context(BuildModelContext(quant_config=quant_config)):
+        gate_up = build_gateup_linear(128, [256, 256], bias=False,
+                                      device=torch.device('cuda'), quant_config=quant_config.hf_quant_config,
+                                      prefix=prefix, source_suffixes=['w1', 'w3'])
+    assert isinstance(gate_up, BaseLinear)
+
+
+@cuda_required
+def test_physical_gateup_ignores_synthetic_source_rules():
+    from lmdeploy.pytorch.nn.linear import build_gateup_linear
+
+    ignored = ['model.layers.0.mlp.gate_proj']
+    quant_config = _ct_quant_config(ignored)
+    with build_model_context(BuildModelContext(quant_config=quant_config)):
+        gate_up = build_gateup_linear(128, [256, 256], bias=False,
+                                      device=torch.device('cuda'), quant_config=quant_config.hf_quant_config,
+                                      prefix='model.layers.0.mlp.gate_up_proj', fused_source=True)
+    assert _is_quantized(gate_up)
+
+
+def test_fused_moe_resolves_every_physical_expert_source():
+    from lmdeploy.pytorch.nn.moe import build_fused_moe
+    from lmdeploy.pytorch.nn.moe.default import FusedMoE
+
+    prefix = 'model.layers.0.mlp.experts'
+    sources = [f'{prefix}.{expert}.{projection}' for expert in range(2)
+               for projection in ('gate_proj', 'up_proj', 'down_proj')]
+    quant_config = _ct_quant_config(sources)
+    with build_model_context(BuildModelContext(quant_config=quant_config)):
+        experts = build_fused_moe(128, 128, 2, 2, quant_config=quant_config.hf_quant_config,
+                                  prefix=prefix, source_prefixes=sources)
+    assert isinstance(experts, FusedMoE)
+
+    mixed = _ct_quant_config(sources[:1])
+    with build_model_context(BuildModelContext(quant_config=mixed)), \
+         pytest.raises(ValueError, match='mixes excluded and quantized expert sources'):
+        build_fused_moe(128, 128, 2, 2, quant_config=mixed.hf_quant_config,
+                        prefix=prefix, source_prefixes=sources)

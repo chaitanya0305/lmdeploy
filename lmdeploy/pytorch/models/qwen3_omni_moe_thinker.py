@@ -539,7 +539,7 @@ class Qwen3OmniMoeThinkerForConditionalGeneration(nn.Module, DeployModelMixinV1,
             thinker_config.audio_config,
             dtype=dtype,
             device=device,
-            prefix='audio_tower',
+            prefix='thinker.audio_tower',
         )
 
         # build vision encoder

@@ -488,11 +488,11 @@ class InternVLForConditionalGeneration(nn.Module, DeployModelMixinV1, CudaGraphM
         self.ctx_mgr = ctx_mgr
 
         self.vision_tower = InternVLVisionModel(config.vision_config, dtype=dtype, device=device,
-                                                prefix='vision_tower')
+                                                prefix='model.vision_tower')
         self.multi_modal_projector = InternVLMultiModalProjector(config,
                                                                  dtype=dtype,
                                                                  device=device,
-                                                                 prefix='multi_modal_projector')
+                                                                 prefix='model.multi_modal_projector')
         self.language_model = build_model_from_hf_config(config.text_config, dtype=dtype, device=device)
         self.lm_head = self.language_model.lm_head
         self.vision_feature_layer = config.vision_feature_layer

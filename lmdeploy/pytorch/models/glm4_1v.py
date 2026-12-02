@@ -562,13 +562,13 @@ class Glm4vForConditionalGeneration(nn.Module, DeployModelMixin, CudaGraphMixin)
         self.visual = Glm4vVisionModel(config.vision_config,
                                        dtype=dtype,
                                        device=device,
-                                       prefix=add_prefix('visual', ''))
+                                       prefix='model.visual')
 
         # build language model
         self.language_model = Glm4vTextModel(config,
                                              dtype=dtype,
                                              device=device,
-                                             prefix=add_prefix('language_model', ''))
+                                             prefix='model.language_model')
 
         # build lm_head
         self.lm_head = build_rowwise_linear(config.hidden_size,

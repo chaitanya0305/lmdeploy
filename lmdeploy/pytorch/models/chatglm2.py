@@ -631,7 +631,7 @@ class ChatGLMModel(nn.Module):
         self.rotary_pos_emb = build_rotary_embedding(**rope_params)
 
         # build encoder
-        self.encoder = GLMTransformer(config, dtype=dtype, device=device)
+        self.encoder = GLMTransformer(config, dtype=dtype, device=device, prefix='transformer')
 
         # output_layers
         self.output_layer = build_rowwise_linear(config.hidden_size,
@@ -643,7 +643,7 @@ class ChatGLMModel(nn.Module):
 
         self.vision = None
         if hasattr(config, 'vision_config'):
-            self.vision = EVA2CLIPModel(config, dtype=dtype, device=device, prefix=add_prefix('vision', ''))
+            self.vision = EVA2CLIPModel(config, dtype=dtype, device=device, prefix='transformer.vision')
 
     def forward(
         self,

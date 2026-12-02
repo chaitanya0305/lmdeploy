@@ -329,10 +329,11 @@ def test_internvl_with_ignore_list_constructs():
 
 @cuda_required
 def test_internvl3_hf_with_ignore_list_constructs():
-    """InternVL3-hf vision tower and projector thread canonical prefixes."""
+    """InternVL3-hf matches ignore rules in source-checkpoint namespace."""
     from lmdeploy.pytorch.models.internvl3_hf import InternVLForConditionalGeneration
+    ignore = ['model.multi_modal_projector.linear_1']
     config = _tiny_internvl3_hf_config()
-    quant_config = _ct_quant_config(['lm_head'])
+    quant_config = _ct_quant_config(ignore)
     config.quantization_config = quant_config.hf_quant_config
     config.text_config.quantization_config = quant_config.hf_quant_config
     config.vision_config.quantization_config = quant_config.hf_quant_config
@@ -341,8 +342,7 @@ def test_internvl3_hf_with_ignore_list_constructs():
                                                  dtype=torch.float16, device=torch.device('cuda'))
     attn = model.vision_tower.encoder.layer[0].attention
     assert not isinstance(attn.qkv_proj, BaseLinear)
-    assert not isinstance(attn.projection_layer, BaseLinear)
-    assert not isinstance(model.multi_modal_projector.linear_1, BaseLinear)
+    assert isinstance(model.multi_modal_projector.linear_1, BaseLinear)
 
 
 @cuda_required
@@ -562,32 +562,34 @@ def test_sdar_moe_with_ignore_list_constructs():
 
 @cuda_required
 def test_llava_vision_tower_with_ignore_list_constructs():
-    """The CLIP vision tower threads vision-tower canonical prefixes."""
+    """The CLIP vision tower includes its physical vision_model root."""
     from lmdeploy.pytorch.models.llava import CLIPVisionModel
+    prefix = 'vision_tower.vision_model.encoder.layers.0.self_attn'
+    ignore = [f'{prefix}.{projection}' for projection in ('q_proj', 'k_proj', 'v_proj')]
     config = _tiny_clip_vision_config()
-    quant_config = _ct_quant_config(['lm_head'])
+    quant_config = _ct_quant_config(ignore)
     config.quantization_config = quant_config.hf_quant_config
     with build_model_context(BuildModelContext(quant_config=quant_config)):
         vision = CLIPVisionModel(config, dtype=torch.float16, device=torch.device('cuda'), prefix='vision_tower')
     attn = vision.vision_model.encoder.layers[0].self_attn
-    assert not isinstance(attn.qkv_proj, BaseLinear)
+    assert isinstance(attn.qkv_proj, BaseLinear)
     assert not isinstance(attn.out_proj, BaseLinear)
-    assert not isinstance(vision.vision_model.encoder.layers[0].mlp.fc1, BaseLinear)
-    assert not isinstance(vision.vision_model.encoder.layers[0].mlp.fc2, BaseLinear)
 
 
 @cuda_required
 def test_qwen3_omni_audio_tower_with_ignore_list_constructs():
-    """The omni audio tower threads audio_tower canonical prefixes."""
+    """The omni audio tower matches checkpoint rules below thinker."""
     from lmdeploy.pytorch.models.qwen3_omni_moe_thinker import Qwen3OmniMoeAudioEncoder
+    prefix = 'thinker.audio_tower.layers.0.self_attn'
+    ignore = [f'{prefix}.{projection}' for projection in ('q_proj', 'k_proj', 'v_proj')]
     config = _tiny_qwen3_omni_audio_config()
-    quant_config = _ct_quant_config(['lm_head'])
+    quant_config = _ct_quant_config(ignore)
     config.quantization_config = quant_config.hf_quant_config
     with build_model_context(BuildModelContext(quant_config=quant_config)):
         tower = Qwen3OmniMoeAudioEncoder(config,
                                          dtype=torch.float16,
                                          device=torch.device('cuda'),
-                                         prefix='audio_tower')
+                                         prefix='thinker.audio_tower')
     layer = tower.layers[0]
-    assert not isinstance(layer.self_attn.qkv_proj, BaseLinear)
+    assert isinstance(layer.self_attn.qkv_proj, BaseLinear)
     assert not isinstance(layer.self_attn.out_proj, BaseLinear)

@@ -581,7 +581,8 @@ class Expert(nn.Module):
         self.w13 = build_gateup_linear(dim, [inter_dim, inter_dim], bias=False, dtype=dtype, device=device,
                                       quant_config=quantization_config,
                                       is_tp=False,
-                                      prefix=add_prefix('w13', prefix))
+                                      prefix=add_prefix('w13', prefix),
+                                      source_suffixes=['w1', 'w3'])
         self.w2 = build_down_linear(inter_dim, dim, bias=False, quant_config=quantization_config,
                                       is_tp=False, dtype=dtype, device=device,
                                       prefix=add_prefix('w2', prefix))
@@ -649,8 +650,8 @@ class Block(nn.Module):
                               args,
                               dtype=dtype,
                               device=device,
-                              prefix=f'model.layers.{layer_id}.attn')
-        self.ffn = MoE(config, layer_id, args, dtype=dtype, device=device, prefix=f'model.layers.{layer_id}.ffn')
+                              prefix=f'layers.{layer_id}.attn')
+        self.ffn = MoE(config, layer_id, args, dtype=dtype, device=device, prefix=f'layers.{layer_id}.ffn')
         self.attn_norm = RMSNorm(args.dim, args.norm_eps, dtype=dtype, device=device)
         self.ffn_norm = RMSNorm(args.dim, args.norm_eps, dtype=dtype, device=device)
         self.hc_mult = args.hc_mult

@@ -129,6 +129,7 @@ class InternLM2MLP(nn.Module):
             quant_config=quantization_config,
             is_tp=True,
             prefix=add_prefix('gate_up_proj', prefix),
+            source_suffixes=['w1', 'w3'],
         )
 
         # silu and mul

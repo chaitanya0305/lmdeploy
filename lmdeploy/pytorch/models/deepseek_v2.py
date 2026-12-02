@@ -40,6 +40,33 @@ from .patch import add_prefix
 from .utils.cudagraph import CudaGraphMixin
 
 
+def _permute_mla_rotary_weight(name: str, weight: torch.Tensor, head_dim: int,
+                               pe_dim_offset: int, device: torch.device) -> torch.Tensor:
+    """Permute MLA rotary output channels across dense and packed layouts."""
+    if name.endswith(('.weight_scale_inv', '.weight_global_scale')):
+        return weight
+
+    weight = weight.to(device)
+
+    def output_indices(output_dim: int):
+        if output_dim % head_dim:
+            raise ValueError(f'MLA rotary output size {output_dim} is not divisible by head_dim {head_dim}')
+        indices = torch.arange(output_dim, device=device).unflatten(0, (-1, head_dim))
+        pe = indices[:, pe_dim_offset:].unflatten(1, (-1, 2)).transpose(1, 2).flatten(1, 2)
+        indices[:, pe_dim_offset:] = pe
+        return indices.flatten()
+
+    if name.endswith(('.qweight', '.qzeros')) and not weight.is_floating_point():
+        shifts = torch.arange(8, dtype=torch.int64, device=device) * 4
+        values = ((weight.to(torch.int64).unsqueeze(-1) >> shifts) & 0xF).flatten(-2)
+        values = values.index_select(-1, output_indices(values.shape[-1]))
+        values = values.reshape(*values.shape[:-1], -1, 8)
+        return ((values << shifts).sum(-1)).to(weight.dtype)
+    if name.endswith(('.scales', '.qzeros')):
+        return weight.index_select(-1, output_indices(weight.shape[-1]))
+    return weight.index_select(0, output_indices(weight.shape[0]))
+
+
 # microbatch
 class ExecType(Enum):
     """Batch exec type."""
@@ -1316,42 +1343,10 @@ class DeepseekV2ForCausalLM(nn.Module, CudaGraphMixin):
             return
         device = next(iter(params_dict.values())).device
 
-        def __output_indices(output_dim: int, head_dim: int, pe_dim_offset: int, device):
-            if output_dim % head_dim:
-                raise ValueError(f'MLA rotary output size {output_dim} is not divisible by head_dim {head_dim}')
-            indices = torch.arange(output_dim, device=device).unflatten(0, (-1, head_dim))
-            pe = indices[:, pe_dim_offset:].unflatten(1, (-1, 2)).transpose(1, 2).flatten(1, 2)
-            indices[:, pe_dim_offset:] = pe
-            return indices.flatten()
-
-        def __update_pe(weight, head_dim: int, pe_dim_offset: int):
-            indices = __output_indices(weight.shape[0], head_dim, pe_dim_offset, weight.device)
-            return weight.index_select(0, indices)
-
-        def __update_pe_last(weight, head_dim: int, pe_dim_offset: int):
-            indices = __output_indices(weight.shape[-1], head_dim, pe_dim_offset, weight.device)
-            return weight.index_select(-1, indices)
-
-        def __update_packed_pe(weight, head_dim: int, pe_dim_offset: int):
-            shifts = torch.arange(8, dtype=torch.int64, device=weight.device) * 4
-            values = ((weight.to(torch.int64).unsqueeze(-1) >> shifts) & 0xF).flatten(-2)
-            values = __update_pe_last(values, head_dim, pe_dim_offset)
-            values = values.reshape(*values.shape[:-1], -1, 8)
-            return ((values << shifts).sum(-1)).to(weight.dtype)
-
         for (mod_name, head_dim, pe_dim_offset) in update_pe_mapping:
             if mod_name not in name:
                 continue
-            if name.endswith(('.weight_scale_inv', '.weight_global_scale')):
-                weight = loaded_weight
-            else:
-                loaded_weight = loaded_weight.to(device)
-                if name.endswith(('.qweight', '.qzeros')) and not loaded_weight.is_floating_point():
-                    weight = __update_packed_pe(loaded_weight, head_dim, pe_dim_offset)
-                elif name.endswith(('.scales', '.qzeros')):
-                    weight = __update_pe_last(loaded_weight, head_dim, pe_dim_offset)
-                else:
-                    weight = __update_pe(loaded_weight, head_dim, pe_dim_offset)
+            weight = _permute_mla_rotary_weight(name, loaded_weight, head_dim, pe_dim_offset, device)
             param = params_dict[name]
             load_weight(param, weight)
             break

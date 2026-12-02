@@ -48,3 +48,21 @@ def test_mla_rotary_permutation_follows_packed_output_axis():
         else:
             expected = _pack_u4(_unpack_u4(loaded).index_select(-1, indices))
         assert torch.equal(param, expected), name
+
+
+def test_v32_mtp_rotary_permutation_handles_packed_output_axis():
+    from lmdeploy.pytorch.models.deepseek_v32_mtp import DeepseekV32MTPModel
+
+    model = DeepseekV32MTPModel.__new__(DeepseekV32MTPModel)
+    model.config = SimpleNamespace(quantization_config={'quant_method': 'gptq'})
+    model._load_buffers = {}
+    indices = _rotary_output_indices()
+    codes = torch.arange(32, dtype=torch.int64).remainder(16).expand(16, 32).clone()
+    loaded = _pack_u4(codes)
+    name = 'model.layers.1.self_attn.q_proj.qweight'
+    param = torch.nn.Parameter(torch.empty_like(loaded), requires_grad=False)
+
+    model._load_weight_attention(name, loaded, {name: param}, [('q_proj', 16, 8)])
+
+    expected = _pack_u4(_unpack_u4(loaded).index_select(-1, indices))
+    assert torch.equal(param, expected)

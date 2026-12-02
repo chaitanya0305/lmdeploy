@@ -356,7 +356,8 @@ class CLIPVisionModel(nn.Module):
 
     def __init__(self, config, dtype: torch.dtype = None, device: torch.device = None, prefix: str = ''):
         super().__init__()
-        self.vision_model = CLIPVisionTransformer(config, dtype=dtype, device=device, prefix=prefix)
+        self.vision_model = CLIPVisionTransformer(config, dtype=dtype, device=device,
+                                                  prefix=add_prefix('vision_model', prefix))
 
     def forward(self,
                 pixel_values: torch.FloatTensor,
