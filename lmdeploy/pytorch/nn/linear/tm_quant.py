@@ -26,6 +26,7 @@ device because forward adds it python-side. Sleep/wakeup re-pack from the
 unchanged host params; there is no device copy to spill.
 """
 
+from contextlib import nullcontext
 from typing import Any
 
 import torch
@@ -161,7 +162,8 @@ class TmQuantLinearMixin:
         exists: a declined route raises with the routing reason.
         """
         device = torch.device(device) if not isinstance(device, torch.device) else device
-        device_guard = (torch.cuda.device(device) if device is not None and device.type == 'cuda' else None)
+        device_guard = (torch.cuda.device(device) if device is not None and device.type == 'cuda'
+                        else nullcontext())
         with device_guard:
             return get_backend().build_op(
                 LinearTmQuantBuildSpec(
@@ -253,7 +255,10 @@ class TmQuantLinear(TmQuantLinearMixin, LinearBase):
         self.in_features = in_features
         self.out_features = out_features
         self.shard_sections = [out_features]
-        params = self._create_lane_weights(in_features, out_features, bias, device or torch.device('cpu'))
+        # Callers may pass a device string; normalize before any .type read.
+        device = torch.device(device) if device is not None and not isinstance(device, torch.device) else \
+            (device or torch.device('cpu'))
+        params = self._create_lane_weights(in_features, out_features, bias, device)
         LinearBase.__init__(
             self,
             dtype=_LANE_COMPUTE_DTYPE[lane],
