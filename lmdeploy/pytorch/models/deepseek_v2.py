@@ -35,15 +35,19 @@ from lmdeploy.pytorch.nn.moe import MoeType, SoftmaxTopK, build_fused_moe
 from lmdeploy.pytorch.nn.moe.route import RouterGemm
 from lmdeploy.pytorch.nn.rotary_embedding import get_rope_parameters, get_rope_theta
 from lmdeploy.pytorch.weight_loader.model_weight_loader import load_weight
+from lmdeploy.turbomind.ct_repack import AWQ_NIBBLE_ORDER
 
 from .patch import add_prefix
 from .utils.cudagraph import CudaGraphMixin
 
+_AWQ_NIBBLE_INVERSE = tuple(AWQ_NIBBLE_ORDER.index(index) for index in range(8))
 
 def _permute_mla_rotary_weight(name: str, weight: torch.Tensor, head_dim: int,
-                               pe_dim_offset: int, device: torch.device) -> torch.Tensor:
+                               pe_dim_offset: int, device: torch.device,
+                               scale_block_out: int = 1) -> torch.Tensor:
     """Permute MLA rotary output channels across dense and packed layouts."""
-    if name.endswith(('.weight_scale_inv', '.weight_global_scale')):
+    if (name.endswith(('.weight_scale_inv', '.weight_global_scale'))
+            or name.endswith('.weight_scale') and scale_block_out != 1):
         return weight
 
     weight = weight.to(device)
@@ -58,10 +62,12 @@ def _permute_mla_rotary_weight(name: str, weight: torch.Tensor, head_dim: int,
 
     if name.endswith(('.qweight', '.qzeros')) and not weight.is_floating_point():
         shifts = torch.arange(8, dtype=torch.int64, device=device) * 4
-        values = ((weight.to(torch.int64).unsqueeze(-1) >> shifts) & 0xF).flatten(-2)
+        physical = (weight.to(torch.int64).unsqueeze(-1) >> shifts) & 0xF
+        values = physical[..., AWQ_NIBBLE_ORDER].flatten(-2)
         values = values.index_select(-1, output_indices(values.shape[-1]))
-        values = values.reshape(*values.shape[:-1], -1, 8)
-        return ((values << shifts).sum(-1)).to(weight.dtype)
+        logical = values.reshape(*values.shape[:-1], -1, 8)
+        physical = logical[..., _AWQ_NIBBLE_INVERSE]
+        return ((physical << shifts).sum(-1)).to(weight.dtype)
     if name.endswith(('.scales', '.qzeros')):
         return weight.index_select(-1, output_indices(weight.shape[-1]))
     return weight.index_select(0, output_indices(weight.shape[0]))
@@ -1346,8 +1352,10 @@ class DeepseekV2ForCausalLM(nn.Module, CudaGraphMixin):
         for (mod_name, head_dim, pe_dim_offset) in update_pe_mapping:
             if mod_name not in name:
                 continue
-            weight = _permute_mla_rotary_weight(name, loaded_weight, head_dim, pe_dim_offset, device)
             param = params_dict[name]
+            scale_block_out = getattr(param, '_tm_scale_block_out', 1)
+            weight = _permute_mla_rotary_weight(name, loaded_weight, head_dim, pe_dim_offset, device,
+                                                scale_block_out)
             load_weight(param, weight)
             break
         else:

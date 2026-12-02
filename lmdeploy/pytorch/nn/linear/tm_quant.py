@@ -186,6 +186,8 @@ class TmQuantLinearMixin:
             else:
                 tensor.weight_loader = self.weight_loader
                 tensor._weight_type = name
+            if name == 'weight_scale':
+                tensor._tm_scale_block_out = self._fp8_block_out
 
     def _update_all_out_features(self, all_out_features: list[int]):
         """TP-distribute each fused section, keeping kernel N alignment."""

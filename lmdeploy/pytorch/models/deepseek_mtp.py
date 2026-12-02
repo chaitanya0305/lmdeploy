@@ -320,8 +320,10 @@ class DeepseekMTPModel(nn.Module, CudaGraphMixin):
         for (mod_name, head_dim, pe_dim_offset) in update_pe_mapping:
             if mod_name not in name:
                 continue
-            weight = _permute_mla_rotary_weight(name, loaded_weight, head_dim, pe_dim_offset, device)
             param = params_dict[name]
+            scale_block_out = getattr(param, '_tm_scale_block_out', 1)
+            weight = _permute_mla_rotary_weight(name, loaded_weight, head_dim, pe_dim_offset, device,
+                                                scale_block_out)
             load_weight(param, weight)
             break
         else:
