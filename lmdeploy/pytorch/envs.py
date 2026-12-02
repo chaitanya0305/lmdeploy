@@ -201,16 +201,17 @@ def parse_tm_kernels(env_value=None):
 
 
 def _tm_kernel_legacy_state(cls):
-    """State the legacy env of a class asks for.
+    """State the raw legacy env of a class asks for.
 
-    w4a16 and moe_grouped share LMDEPLOY_W4A16_GEMM_BACKEND. The lookup goes through the module attribute, the value the
-    consumers and the routing tests read. Classes without a legacy env default to auto.
+    The public ``w4a16_gemm_backend`` attribute carries the resolved dense
+    class state. Grouped routing must instead read the unmodified legacy
+    provider so a dense-only unified override cannot leak into it.
     """
     legacy_env = _TM_KERNEL_CLASS_LEGACY_ENVS[cls]
     if legacy_env is None:
         return 'auto'
     if legacy_env == 'LMDEPLOY_W4A16_GEMM_BACKEND':
-        return _tm_legacy_env_state(legacy_env, w4a16_gemm_backend)
+        return _tm_legacy_env_state(legacy_env, _w4a16_gemm_backend_legacy)
     return _tm_legacy_env_state(legacy_env, os.getenv(legacy_env, 'auto'))
 
 
@@ -321,14 +322,13 @@ with set_envs():
     blocked_fp8_gemm_backend = env_to_choice('LMDEPLOY_BLOCKED_FP8_GEMM_BACKEND', 'auto',
                                              {'auto', 'deepgemm', 'gluon', 'triton'})
 
-    # W4A16 GEMM: the legacy env stays the base value; LMDEPLOY_TM_KERNELS
-    # overrides the w4a16 class when it names it or sets a global state.
-    # The first assignment is the provisional legacy value that the
-    # resolution reads back; the second maps the resolved state onto the
-    # provider names, so readers of the attribute (nn/linear gating,
-    # tm_gemm_modules) follow the unified decision without code changes.
-    w4a16_gemm_backend = env_to_choice('LMDEPLOY_W4A16_GEMM_BACKEND', 'auto',
-                                       {'auto', 'triton', 'turbomind'})
+    # Preserve the raw legacy provider separately. The public attribute is
+    # overwritten with the resolved dense-class state for existing consumers;
+    # grouped routing still needs the raw value when it has no explicit
+    # LMDEPLOY_TM_KERNELS override.
+    _w4a16_gemm_backend_legacy = env_to_choice('LMDEPLOY_W4A16_GEMM_BACKEND', 'auto',
+                                               {'auto', 'triton', 'turbomind'})
+    w4a16_gemm_backend = _w4a16_gemm_backend_legacy
     w4a16_gemm_backend = _TM_STATE_PROVIDERS[tm_kernel_state('w4a16')]
 
     # model agent
