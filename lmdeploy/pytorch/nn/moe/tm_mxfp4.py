@@ -369,13 +369,19 @@ class FusedMoETmMXFP4(FusedMoEBase):
             return
         self._pack()
 
-    def sleep_release(self):
-        """Free the packed expert handles ahead of ``Module.to``.
+    def sleep_release(self, level: int = 1):
+        """Free packed handles and level-two CPU-direct source bytes.
 
-        The packed weights are not registered tensors, so the model move cannot free them. The torch expert bytes are
-        CPU-resident already and simply stay put.
+        Level 1 retains the host weights for re-packing. Level 2 rebuilds the model and releases them before allocating
+        the replacement checkpoint.
         """
         self.impl.sleep_release()
+        if level == 2:
+            for weights in (self.gate_up, self.down):
+                for name, param in tuple(weights._parameters.items()):
+                    if param is not None:
+                        weights._parameters[name] = nn.Parameter(torch.empty_like(param, device='meta'),
+                                                                 requires_grad=False)
 
     def sleep_wakeup(self):
         """Re-pack from the CPU-resident parameters.
