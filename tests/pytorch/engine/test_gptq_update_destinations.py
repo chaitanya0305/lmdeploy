@@ -11,13 +11,14 @@ from lmdeploy.turbomind.gptq_repack import unpack_u4_lsb
 
 class _QuantConfig:
 
-    def __init__(self, checkpoint_format, sym=True):
+    def __init__(self, checkpoint_format, sym=True, normalize=True):
         self.quant_method = 'gptq'
         self.checkpoint_format = checkpoint_format
         self._sym = sym
+        self._normalize = normalize
 
     def load_normalize(self):
-        return True
+        return self._normalize
 
     def get(self, key, default=None):
         return self._sym if key == 'sym' else default
@@ -65,6 +66,16 @@ def test_hot_update_uses_each_destinations_checkpoint_format():
 
     assert torch.equal(unpack_u4_lsb(main['main.qzeros']), torch.full((1, 1, 8), 9))
     assert torch.equal(unpack_u4_lsb(draft['draft.qzeros']), torch.full((1, 1, 8), 8))
+
+
+def test_hot_update_uses_each_destinations_normalization_setting():
+    agent = _agent()
+    agent.model_config.quant_config = None
+    target = _Target()
+
+    draft = dict(agent._renamed_update_weights(_raw_gptq('draft.'), target, 'draft'))
+
+    assert draft['draft.qweight'].shape == (128, 1)
 
 
 def test_hot_update_finalizes_each_destinations_checkpoint_format(monkeypatch):

@@ -685,6 +685,65 @@ def test_convert_checkpoint_gathers_shards_and_rewrites_metadata(tmp_path, monke
     converter.get_tm_config(str(dst), engine_config)
 
 
+def test_convert_checkpoint_uses_nested_gptq_metadata(tmp_path):
+    import json
+
+    from safetensors.torch import load_file, save_file
+
+    from lmdeploy.pytorch.weight_loader.model_weight_loader import normalize_gptq_weights
+
+    src = tmp_path / 'src'
+    dst = tmp_path / 'dst'
+    src.mkdir()
+    weights = _gptq_shard('model.layers.0.mlp.', seed=21)
+    save_file(dict(weights), str(src / 'model.safetensors'))
+    nested_quant = {
+        'quant_method': 'gptq',
+        'bits': 4,
+        'group_size': 128,
+        'format': 'gptq_v2',
+        'sym': False,
+    }
+    (src / 'config.json').write_text(json.dumps({'text_config': {
+        'quantization_config': nested_quant
+    }}))
+
+    gptq_repack.convert_checkpoint(str(src), str(dst))
+
+    converted = load_file(str(dst / 'model.safetensors'))
+    reference = dict(normalize_gptq_weights(iter(weights), checkpoint_format='gptq_v2', sym=False))
+    assert all(torch.equal(converted[name], tensor) for name, tensor in reference.items())
+    rewritten = json.loads((dst / 'config.json').read_text())['text_config']['quantization_config']
+    assert rewritten['quant_method'] == 'awq'
+    assert rewritten['version'] == 'gemm'
+    assert 'format' not in rewritten
+
+
+def test_convert_checkpoint_rejects_nested_asymmetric_module_without_zeros(tmp_path):
+    import json
+
+    from safetensors.torch import save_file
+
+    src = tmp_path / 'src'
+    dst = tmp_path / 'dst'
+    src.mkdir()
+    weights = {name: tensor for name, tensor in _gptq_shard('model.layers.0.mlp.', seed=22)
+               if not name.endswith('qzeros')}
+    save_file(weights, str(src / 'model.safetensors'))
+    (src / 'config.json').write_text(json.dumps({'llm_config': {
+        'quantization_config': {
+            'quant_method': 'gptq',
+            'bits': 4,
+            'group_size': 128,
+            'checkpoint_format': 'gptq_v2',
+            'sym': False,
+        }
+    }}))
+
+    with pytest.raises(ValueError, match='asymmetric.*qzeros'):
+        gptq_repack.convert_checkpoint(str(src), str(dst))
+
+
 def test_loader_flushes_leftover_through_rename_pipeline():
     """The post-loop flushed tail reaches load_weights renamed, like every
     shard tensor.

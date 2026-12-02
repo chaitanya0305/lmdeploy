@@ -2036,7 +2036,7 @@ class BaseModelAgent:
 
     def _renamed_update_weights(self, weights, target, tag: str):
         """Rename one update stream for ``target``, repacking quant keys."""
-        if self._load_normalize():
+        if self._load_normalize(tag):
             # One staging state per normalizer AND per destination spans the
             # whole update transaction: a module may arrive split across
             # buckets, and each destination must only see its own stream.

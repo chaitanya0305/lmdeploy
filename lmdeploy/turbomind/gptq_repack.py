@@ -268,18 +268,37 @@ def convert_shard(gptq_shard: dict,
     return out, err
 
 
+def _quant_config_location(config: dict) -> tuple[str | None, dict | None]:
+    """Return the highest-precedence GPTQ metadata container and value."""
+    quant_config = config.get('quantization_config')
+    if isinstance(quant_config, dict):
+        return None, quant_config
+    for name in ('llm_config', 'text_config'):
+        nested = config.get(name)
+        if isinstance(nested, dict):
+            quant_config = nested.get('quantization_config')
+            if isinstance(quant_config, dict):
+                return name, quant_config
+    return None, None
+
+
 def _rewrite_quant_config(config: dict) -> dict:
     """Rewrite GPTQ quantization metadata to the emitted AWQ layout."""
     rewritten = dict(config)
-    quant_config = rewritten.get('quantization_config')
-    if isinstance(quant_config, dict) and quant_config.get('quant_method') == 'gptq':
-        quant_config = dict(quant_config)
-        quant_config['quant_method'] = 'awq'
-        quant_config['version'] = 'gemm'
-        quant_config.pop('desc_act', None)
-        quant_config.pop('checkpoint_format', None)
-        quant_config.pop('format', None)
-        rewritten['quantization_config'] = quant_config
+    location, quant_config = _quant_config_location(rewritten)
+    if quant_config is None or quant_config.get('quant_method') != 'gptq':
+        return rewritten
+    parent = rewritten
+    if location is not None:
+        parent = dict(rewritten[location])
+        rewritten[location] = parent
+    quant_config = dict(quant_config)
+    quant_config['quant_method'] = 'awq'
+    quant_config['version'] = 'gemm'
+    quant_config.pop('desc_act', None)
+    quant_config.pop('checkpoint_format', None)
+    quant_config.pop('format', None)
+    parent['quantization_config'] = quant_config
     return rewritten
 
 
@@ -319,7 +338,7 @@ def convert_checkpoint(src: str, dst: str, verify: bool = False):
         elif fname == 'config.json':
             with open(spath) as f:
                 config = json.load(f)
-            quant_config = config.get('quantization_config')
+            _, quant_config = _quant_config_location(config)
             if isinstance(quant_config, dict):
                 from lmdeploy.pytorch.config import _resolve_gptq_checkpoint_format
                 checkpoint_format = _resolve_gptq_checkpoint_format(quant_config)
