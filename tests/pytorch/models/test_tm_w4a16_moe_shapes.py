@@ -1,9 +1,12 @@
 # Copyright (c) Shanghai AI Laboratory. All rights reserved.
 """Shape contracts for MoE blocks with singleton-plane W4A16 outputs."""
 
+from types import SimpleNamespace
+
 import pytest
 import torch
 from torch import nn
+from transformers import PretrainedConfig
 
 from lmdeploy.pytorch.models.deepseek import DeepseekMoE
 from lmdeploy.pytorch.models.deepseek_v2 import DeepseekV2MoE
@@ -186,3 +189,27 @@ def test_meta_moe_decoders_normalize_singleton_shared_expert_plane(module_type):
 
     assert output[0].shape == (2, 3, 4)
     torch.testing.assert_close(output[0], torch.full_like(output[0], 5))
+
+
+def test_qwen3_next_owns_combined_reduction_under_pure_ep(monkeypatch):
+    import lmdeploy.pytorch.models.qwen3_next as qwen3_next
+
+    dist_config = SimpleNamespace(dp=1, moe_tp=1, world_size=2)
+    manager = SimpleNamespace(current_context=lambda: SimpleNamespace(dist_config=dist_config))
+    monkeypatch.setattr(qwen3_next, 'get_dist_manager', lambda: manager)
+    monkeypatch.setattr(qwen3_next, 'build_rowwise_linear', lambda *_args, **_kwargs: nn.Identity())
+    monkeypatch.setattr(qwen3_next, 'SoftmaxTopK', lambda *_args, **_kwargs: nn.Identity())
+    monkeypatch.setattr(qwen3_next, 'build_fused_moe', lambda *_args, **_kwargs: nn.Identity())
+    monkeypatch.setattr(qwen3_next, 'Qwen3NextMLP', lambda *_args, **_kwargs: nn.Identity())
+    monkeypatch.setattr(qwen3_next.torch.nn, 'Linear', lambda *_args, **_kwargs: nn.Identity())
+    config = PretrainedConfig()
+    config.hidden_size = 16
+    config.moe_intermediate_size = 8
+    config.num_experts = 4
+    config.num_experts_per_tok = 2
+    config.norm_topk_prob = True
+    config.shared_expert_intermediate_size = 8
+
+    block = Qwen3NextSparseMoeBlock(config, layer_idx=0)
+
+    assert block._all_reduce is True

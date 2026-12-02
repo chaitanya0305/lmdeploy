@@ -420,7 +420,7 @@ class Qwen3NextSparseMoeBlock(nn.Module):
         # get all reduce
         dist_ctx = get_dist_manager().current_context()
         dp = dist_ctx.dist_config.dp
-        world_size = dist_ctx.dist_config.moe_tp
+        world_size = dist_ctx.dist_config.world_size
         if dp == 1 and world_size > 1:
             self._all_reduce = True
         else:
