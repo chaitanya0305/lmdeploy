@@ -4,7 +4,11 @@ import torch
 
 from lmdeploy.archs import get_model_arch, search_nested_config
 from lmdeploy.messages import TurbomindEngineConfig
-from lmdeploy.pytorch.config import _resolve_ct_fp8_layout, override_hf_config
+from lmdeploy.pytorch.config import (
+    _parse_compressed_tensors_config,
+    _resolve_ct_fp8_layout,
+    override_hf_config,
+)
 from lmdeploy.utils import get_logger
 
 from ..utils import _get_and_verify_max_len
@@ -244,6 +248,11 @@ def get_tm_config(model_path,
         elif quant_method == 'mxfp4':
             _group_size = 32
         elif quant_method == 'compressed-tensors':
+            _, validated_group_size, _, validated_format = _parse_compressed_tensors_config(quant_config)
+            if validated_format != _ct_format:
+                raise ValueError(f'compressed-tensors format mismatch: {validated_format!r} vs {_ct_format!r}')
+            if validated_group_size is not None:
+                _group_size = validated_group_size
             # Group keys differ across tools: 'group_0' (compressed-tensors
             # reference) vs 'config_group_0' (e.g. Ornith).
             _first = _ct_group

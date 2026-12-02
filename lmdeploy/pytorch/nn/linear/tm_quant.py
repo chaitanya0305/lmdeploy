@@ -422,8 +422,12 @@ class MergedTmQuantLinear(TmQuantLinear):
         for name, param in self.named_parameters(recurse=False):
             if param is None:
                 continue
-            param.weight_spliter = (self.global_scale_spliter
-                                    if name == 'weight_global_scale' else self.weight_spliter)
+            if name == 'weight_global_scale':
+                param.weight_spliter = self.global_scale_spliter
+            elif name == 'weight_scale' and self._fp8_block_out != 1:
+                param.weight_spliter = self.blocked_scale_spliter
+            else:
+                param.weight_spliter = self.weight_spliter
 
     def weight_spliter(self, loaded_weight: torch.Tensor):
         """Split a fused checkpoint tensor at its original output sections."""
@@ -434,8 +438,14 @@ class MergedTmQuantLinear(TmQuantLinear):
         projection."""
         return (loaded_weight, ) * self.num_shards
 
+    def blocked_scale_spliter(self, loaded_weight: torch.Tensor):
+        """Split a physical fused checkpoint by blocked scale-row counts."""
+        sections = self._blocked_scale_sections(self.split_section)
+        return loaded_weight.split(sections, dim=0)
+
     def _target_shard(self, param: torch.nn.Parameter, idx: int):
-        """View one rank-local target section independently of source chunks."""
+        """View one rank-local target section independently of source
+        chunks."""
         sections = self.all_out_features
         if param._weight_type == 'weight_scale' and self._fp8_block_out != 1:
             sections = self._blocked_scale_sections(sections)
