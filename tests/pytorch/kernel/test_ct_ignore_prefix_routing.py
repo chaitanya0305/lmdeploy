@@ -266,3 +266,27 @@ def test_fused_moe_resolves_every_physical_expert_source():
          pytest.raises(ValueError, match='mixes excluded and quantized expert sources'):
         build_fused_moe(128, 128, 2, 2, quant_config=mixed.hf_quant_config,
                         prefix=prefix, source_prefixes=sources)
+
+
+def test_awq_rules_keep_checkpoint_and_module_namespaces():
+    """rename_weight must not drop the checkpoint spelling builders now
+    receive."""
+    from types import SimpleNamespace
+
+    from lmdeploy.pytorch.models.utils.model import DeployModelMixin
+
+    class _Renamed(DeployModelMixin):
+
+        @classmethod
+        def rename_weight(cls, name: str) -> str:
+            return name.replace('model.visual.', 'visual.')
+
+    quant_config = SimpleNamespace(
+        quant_method='awq',
+        ignored_layers=['model.visual.blocks.0.attn.q_proj'],
+    )
+
+    updated = _Renamed.update_quant_config(quant_config)
+
+    assert 'model.visual.blocks.0.attn.q_proj' in updated.ignored_layers
+    assert 'visual.blocks.0.attn.qkv_proj' in updated.ignored_layers

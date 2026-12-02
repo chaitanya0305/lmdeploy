@@ -88,7 +88,8 @@ class DeployModelMixin:
             return quant_config
         if getattr(quant_config, 'ignored_layers', None) is None:
             return quant_config
-        ignored_layers = [cls.rename_weight(name) for name in quant_config.ignored_layers]
+        original_ignored = list(quant_config.ignored_layers)
+        ignored_layers = [cls.rename_weight(name) for name in original_ignored]
 
         added_ignore_layers = set()
 
@@ -112,7 +113,10 @@ class DeployModelMixin:
         added_ignore_layers = list(added_ignore_layers)
 
         ignored_layers.extend(added_ignore_layers)
-        quant_config.ignored_layers = ignored_layers
+        # Builders receive canonical checkpoint prefixes, while this hook maps
+        # the same rules into the module namespace. Keep both spellings so an
+        # exclusion cannot silently stop matching after rename_weight.
+        quant_config.ignored_layers = list(dict.fromkeys(original_ignored + ignored_layers))
 
         return quant_config
 
