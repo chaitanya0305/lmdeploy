@@ -271,6 +271,25 @@ def test_model_with_ignore_list_constructs(model_name):
 
 
 @cuda_required
+def test_phi3_physical_fusions_ignore_only_checkpoint_names():
+    """Synthetic q/gate source names must not affect fused Phi-3 tensors."""
+    from lmdeploy.pytorch.model_inputs import StepContextManager
+    from lmdeploy.pytorch.models.phi3 import Phi3ForCausalLM
+
+    ignore = ['re:.*q_proj$', 're:.*gate_proj$']
+    config = _tiny_phi3_config()
+    quant_config = _ct_quant_config(ignore)
+    config.quantization_config = quant_config.hf_quant_config
+    with build_model_context(BuildModelContext(quant_config=quant_config)):
+        model = Phi3ForCausalLM(config, StepContextManager(), dtype=torch.float16,
+                               device=torch.device('cuda'))
+
+    layer = model.model.layers[0]
+    assert not isinstance(layer.self_attn.qkv_proj, BaseLinear)
+    assert not isinstance(layer.mlp.gate_up_proj, BaseLinear)
+
+
+@cuda_required
 def test_mixtral_attention_with_ignore_list_constructs():
     """Mixtral's fused MoE backend rejects group-128 ct; verify its attention
     module constructs with ignore rules instead of the full stack."""
@@ -451,6 +470,25 @@ def test_deepseek_v32_fused_qkv_a_mixed_sources_raise():
         with pytest.raises(ValueError, match='mixes excluded and quantized'):
             DeepseekV32Attention(config, layer_idx=0, dtype=torch.float16, device=torch.device('cuda'),
                                  prefix='model.layers.0.self_attn')
+
+
+@cuda_required
+def test_deepseek_v32_kv_b_projection_stays_on_execution_device(monkeypatch):
+    """Inherited MLA absorption must not feed a CPU identity to CUDA GEMM."""
+    import lmdeploy.pytorch.models.deepseek_v32 as deepseek_v32
+    import lmdeploy.pytorch.nn.linear as linear_module
+
+    monkeypatch.setattr(linear_module, '_prefer_tm_gemm', lambda: True)
+
+    ignore = []
+    config = _tiny_deepseek_v32_attention_config(ignore)
+    with build_model_context(BuildModelContext(quant_config=_gptq_quant_config(ignore))):
+        attn = deepseek_v32.DeepseekV32Attention(config, layer_idx=0, dtype=torch.float16,
+                                    device=torch.device('cuda'),
+                                    prefix='model.layers.0.self_attn')
+
+    assert attn.kv_b_proj.cpu_resident is False
+    assert all(param.device.type == 'cuda' for param in attn.kv_b_proj.parameters())
 
 
 def _tiny_sdar_moe_config() -> PretrainedConfig:

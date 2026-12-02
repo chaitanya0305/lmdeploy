@@ -353,6 +353,8 @@ class DeepseekV32Attention(DeepseekV2Attention):
             device=device,
             is_tp=True,
             quant_config=quantization_config,
+            # Inherited MLA absorption executes an identity through this GEMM.
+            cpu_resident=False,
             prefix=add_prefix('kv_b_proj', prefix),
         )
         self.kc = DeepseekV2BMM(self.num_heads,

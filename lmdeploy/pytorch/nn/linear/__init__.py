@@ -448,15 +448,16 @@ def build_qkv_proj(in_features: int,
                    is_tp: bool = True,
                    num_replicate_kv_heads: int = 1,
                    prefix: str = '',
-                   cpu_resident: bool = True):
+                   cpu_resident: bool = True,
+                   fused_source: bool = False):
     """Build qkv proj."""
     dist_config = get_dist_manager().current_config()
     is_tp = is_tp if dist_config.attn_tp > 1 else False
     quant_method = None
     if quant_config is not None:
         quant_config = get_build_model_context().quant_config
-        source_decisions = _fused_source_decisions(quant_config, prefix, 'qkv_proj',
-                                                   ['q_proj', 'k_proj', 'v_proj'])
+        source_decisions = (None if fused_source else _fused_source_decisions(
+            quant_config, prefix, 'qkv_proj', ['q_proj', 'k_proj', 'v_proj']))
         if source_decisions is not None and all(decision is None for decision in source_decisions):
             quant_method = None
         else:
@@ -607,6 +608,7 @@ def build_gateup_linear(
     out_names: list[Any] = None,
     dp_gather: bool = True,
     prefix: str = '',
+    fused_source: bool = False,
 ):
     """Build gate up linear."""
     dist_config = get_dist_manager().current_config()
@@ -614,7 +616,7 @@ def build_gateup_linear(
     is_tp = is_tp if tp > 1 else False
     dp_gather = dp_gather if is_tp and tp_mode == TPMode.DP_TP else False
 
-    if quant_config is not None:
+    if quant_config is not None and not fused_source:
         quant_config_obj = get_build_model_context().quant_config
         source_decisions = _fused_source_decisions(quant_config_obj, prefix, 'gate_up_proj',
                                                    ['gate_proj', 'up_proj'])

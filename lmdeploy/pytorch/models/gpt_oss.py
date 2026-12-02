@@ -218,7 +218,7 @@ class GptOssExperts(nn.Module):
             all_reduce=True,
             layer_idx=layer_idx,
             act_func=self._gateup_act,
-            prefix=add_prefix('experts', prefix),
+            prefix=prefix,
         )
 
     def forward(self, hidden_states: torch.Tensor, router_indices, routing_weights) -> torch.Tensor:

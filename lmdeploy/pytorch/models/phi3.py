@@ -44,6 +44,7 @@ class Phi3Attention(nn.Module):
             dtype=dtype,
             device=device,
             prefix=add_prefix('qkv_proj', prefix),
+            fused_source=True,
         )
 
         # rotary embedding
@@ -132,6 +133,7 @@ class Phi3MLP(nn.Module):
             quant_config=quantization_config,
             is_tp=True,
             prefix=add_prefix('gate_up_proj', prefix),
+            fused_source=True,
         )
 
         # silu and mul
