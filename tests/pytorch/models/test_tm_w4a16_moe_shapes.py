@@ -213,3 +213,65 @@ def test_qwen3_next_owns_combined_reduction_under_pure_ep(monkeypatch):
     block = Qwen3NextSparseMoeBlock(config, layer_idx=0)
 
     assert block._all_reduce is True
+
+
+class _FakeAllReduce(nn.Module):
+
+    def enable_shared_tp(self):
+        return False
+
+    def forward(self, x):
+        return x
+
+
+class _FakeExperts(nn.Module):
+
+    def build_moe_all_reduce(self):
+        return _FakeAllReduce()
+
+
+def test_ep_routed_reduce_required_only_for_plain_ep(monkeypatch):
+    """EP ownership of the routed sum applies exactly when ep>1 and dp==1."""
+    import lmdeploy.pytorch.nn.moe.base as moe_base
+
+    for dp, ep, want in ((1, 2, True), (1, 1, False), (2, 2, False)):
+        dist_config = SimpleNamespace(dp=dp, ep=ep)
+        manager = SimpleNamespace(current_context=lambda dc=dist_config: SimpleNamespace(dist_config=dc))
+        monkeypatch.setattr(moe_base, 'get_dist_manager', lambda m=manager: m)
+        assert moe_base.ep_routed_reduce_required() is want, (dp, ep)
+
+
+@pytest.mark.parametrize(
+    ('module_name', 'block_name', 'router_name'),
+    [
+        ('lmdeploy.pytorch.models.qwen3_5_moe', 'Qwen3_5MoeSparseMoeBlock', 'Qwen3_5MoeTopKRouter'),
+        ('lmdeploy.pytorch.models.meta_moe', 'Qwen3_5MoeSparseMoeBlock', 'Qwen3_5MoeTopKRouter'),
+        ('lmdeploy.pytorch.models.interns2_mobius', 'InternS2MobiusMetaMoeBlock', 'InternS2MobiusTopKRouter'),
+    ],
+)
+def test_replicated_shared_blocks_delegate_ep_reduction(monkeypatch, module_name, block_name, router_name):
+    """Blocks whose shared expert is replicated let the route sum routed
+    partials."""
+    import importlib
+
+    module = importlib.import_module(module_name)
+    captured = {}
+    monkeypatch.setattr(module, 'build_fused_moe',
+                        lambda *_args, **kwargs: captured.update(kwargs) or _FakeExperts())
+    monkeypatch.setattr(module, router_name, lambda *_args, **_kwargs: nn.Identity())
+    if hasattr(module, 'Qwen3_5MLP'):
+        monkeypatch.setattr(module, 'Qwen3_5MLP', lambda *_args, **_kwargs: nn.Identity())
+    monkeypatch.setattr(module, 'ep_routed_reduce_required', lambda: True)
+    dist_config = SimpleNamespace(dp=1, moe_tp=1, world_size=2, ep=2)
+    manager = SimpleNamespace(current_context=lambda: SimpleNamespace(dist_config=dist_config))
+    monkeypatch.setattr(module, 'get_dist_manager', lambda: manager)
+    config = PretrainedConfig()
+    config.hidden_size = 16
+    config.moe_intermediate_size = 8
+    config.num_experts = 4
+    config.num_experts_per_tok = 2
+    config.shared_expert_intermediate_size = 8
+
+    getattr(module, block_name)(config, layer_idx=0)
+
+    assert captured['all_reduce'] is True

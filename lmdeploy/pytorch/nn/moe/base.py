@@ -15,6 +15,18 @@ from lmdeploy.pytorch.model_inputs import get_step_ctx_manager
 from lmdeploy.pytorch.models.patch import get_build_model_context
 
 
+def ep_routed_reduce_required() -> bool:
+    """Whether the grouped route must sum routed partials across EP.
+
+    ``ep > 1`` forces ``moe_tp == 1``, where ``MoEAllReduce`` is inert. The
+    grouped TurboMind routes return rank-local expert partials, so a caller
+    whose shared expert stays replicated must let the route perform the
+    single EP sum instead of reducing again at block level.
+    """
+    dist_config = get_dist_manager().current_context().dist_config
+    return dist_config.dp == 1 and dist_config.ep > 1
+
+
 class MoeType(Enum):
     """Batch ecex type."""
     Default = auto()
