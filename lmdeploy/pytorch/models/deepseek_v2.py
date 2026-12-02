@@ -822,7 +822,7 @@ class DeepseekV2MoE(nn.Module):
             shared_states = self.shared_experts(hidden_states)
             if self._all_reduce_shared_experts:
                 dist.all_reduce(shared_states, group=self._shared_expert_tp_group)
-            out_states += shared_states
+            out_states += shared_states.reshape(out_states.shape)
         out_states = out_states.reshape(batch_size, sequence_length, -1)
 
         if self._all_reduce:
