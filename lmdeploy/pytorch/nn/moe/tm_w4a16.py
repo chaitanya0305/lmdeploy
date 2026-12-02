@@ -52,6 +52,7 @@ class TmMoeWeights(nn.Module):
         # parameters always live on the host and the channel's prepare_weight
         # performs the H2D copy. Meta-device init (deferred allocation) is
         # honored so meta flows can construct the holder without CPU buffers.
+        device = torch.device(device) if not isinstance(device, torch.device) else device
         if device.type != 'meta':
             device = torch.device('cpu')
         self.cpu_resident = True
