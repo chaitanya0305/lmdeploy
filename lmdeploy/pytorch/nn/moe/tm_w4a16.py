@@ -401,15 +401,12 @@ class FusedMoETmW4A16(FusedMoEBase):
         if moe_type != MoeType.Default:
             raise NotImplementedError(f'TurboMind W4A16 MoE does not support MoE mode: {moe_type}')
         if self.ep > 1:
-            # Dispatch kept the full token batch on every rank (the
-            # moe-TP gather is a no-op at moe_tp==1) and each rank reduced
-            # only its local experts, so the per-rank outputs are disjoint
-            # partials: one all-reduce across the EP group (== the whole
-            # world in every EP topology) completes the sum. The FP32
-            # expert-reduction contract lives inside the impl; this is the
-            # single outer reduction. DeepEP combine is out of scope.
-            if self.all_reduce:
-                torch.distributed.all_reduce(state['hidden_states'], group=self.ep_group)
+            # Dispatch kept the full token batch on every rank (the moe-TP
+            # gather is a no-op at moe_tp==1) and each rank reduced only its
+            # local experts. Sum those routed partials before the caller adds
+            # any replicated shared expert. The TP ``all_reduce`` ownership
+            # flag cannot suppress this EP reconstruction.
+            torch.distributed.all_reduce(state['hidden_states'], group=self.ep_group)
             return {'hidden_states': state['hidden_states'], 'moe_type': moe_type}
         if self.all_reduce:
             state['hidden_states'] = moe_reduce(

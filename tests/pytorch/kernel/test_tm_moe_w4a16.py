@@ -866,11 +866,13 @@ def test_ep_combine_sums_partials_over_ep_group(monkeypatch):
     assert out['hidden_states'] is hidden and bool((hidden == 1).all())
     assert calls == [sentinel]
 
-    # The reduce respects the model's all_reduce=False intent.
+    # EP partials must reduce even when the caller disables the TP reduction;
+    # Qwen3-Next adds a replicated shared expert after this routed result.
     layer.all_reduce = False
     hidden.zero_()
     out = layer.combine({'hidden_states': hidden, 'moe_type': MoeType.Default})
-    assert calls == [sentinel] and bool((hidden == 0).all())
+    assert out['hidden_states'] is hidden and bool((hidden == 1).all())
+    assert calls == [sentinel, sentinel]
 
     # DeepEP batch types stay a loud boundary.
     with pytest.raises(NotImplementedError, match='does not support MoE mode'):
