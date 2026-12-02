@@ -1656,7 +1656,8 @@ class BaseModelAgent:
                                model_path,
                                device=device,
                                normalize_quant=self._load_normalize(),
-                               checkpoint_format=self._gptq_checkpoint_format())
+                               checkpoint_format=self._gptq_checkpoint_format(),
+                               sym=self._gptq_is_symmetric())
         if adapters is not None:
             logger.debug(msg_with_rank(rank, 'loading adapters.'))
             add_adapters(patched_model, adapters, dtype=self.model_config.dtype, device=device)
@@ -2006,17 +2007,32 @@ class BaseModelAgent:
         self._rl_store_needs_shared_commit = bool(shared and reason == 'sleep')
         logger.info('RL Mooncake Store namespace invalidated: reason=%s version=%s', reason, version)
 
-    def _load_normalize(self) -> bool:
-        model_config = getattr(self, 'model_config', None)
-        quant_config = getattr(model_config, 'quant_config', None)
+    def _update_quant_config(self, tag: str = 'main'):
+        """Return the quantization config owned by an update destination."""
+        if tag == 'main':
+            # Engine test doubles may omit model_config; resolve defensively.
+            model_config = getattr(self, 'model_config', None)
+        elif tag == 'draft':
+            model_config = getattr(self.spec_agent, 'model_config', None)
+        else:
+            raise ValueError(f'unknown weight-update destination: {tag!r}')
+        return getattr(model_config, 'quant_config', None)
+
+    def _load_normalize(self, tag: str = 'main') -> bool:
+        quant_config = self._update_quant_config(tag)
         return quant_config is not None and quant_config.load_normalize()
 
-    def _gptq_checkpoint_format(self) -> str:
-        """Checkpoint format the GPTQ load-time repack must assume."""
-        quant_config = self.model_config.quant_config
+    def _gptq_checkpoint_format(self, tag: str = 'main') -> str:
+        """Checkpoint format the destination's GPTQ repack must assume."""
+        quant_config = self._update_quant_config(tag)
         if quant_config is None or quant_config.quant_method != 'gptq':
             return 'gptq'
         return quant_config.checkpoint_format
+
+    def _gptq_is_symmetric(self, tag: str = 'main') -> bool:
+        """Whether missing GPTQ zero points are valid for the destination."""
+        quant_config = self._update_quant_config(tag)
+        return quant_config is None or bool(quant_config.get('sym', True))
 
     def _renamed_update_weights(self, weights, target, tag: str):
         """Rename one update stream for ``target``, repacking quant keys."""
@@ -2034,8 +2050,11 @@ class BaseModelAgent:
                 self._gptq_normalize_state = {}
             ct_state = self._ct_normalize_state.setdefault(tag, new_ct_normalize_state())
             gptq_state = self._gptq_normalize_state.setdefault(tag, new_gptq_normalize_state())
-            renamed = normalize_gptq_weights(normalize_ct_weights(weights, ct_state), gptq_state,
-                                            self._gptq_checkpoint_format())
+            renamed = normalize_gptq_weights(
+                normalize_ct_weights(weights, ct_state),
+                gptq_state,
+                self._gptq_checkpoint_format(tag),
+                self._gptq_is_symmetric(tag))
             renamed = ModelWeightLoader._rename_weights_iterator(renamed, target)
         else:
             renamed = ModelWeightLoader._rename_weights_iterator(weights, target)
@@ -2080,7 +2099,9 @@ class BaseModelAgent:
             # the bucket path, and flush each destination's leftovers only
             # into its own model.
             leftover = {
-                tag: list(finalize_gptq_weights(state, checkpoint_format=self._gptq_checkpoint_format()))
+                tag: list(finalize_gptq_weights(state,
+                                                checkpoint_format=self._gptq_checkpoint_format(tag),
+                                                sym=self._gptq_is_symmetric(tag)))
                 for tag, state in self._gptq_normalize_state.items()
             }
             self._gptq_normalize_state = None

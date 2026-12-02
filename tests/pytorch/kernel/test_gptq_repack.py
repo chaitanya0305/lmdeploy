@@ -73,6 +73,15 @@ def test_gptq_to_awq_synthesizes_symmetric_zeros():
     assert bool((qz == AWQ_SYMMETRIC_QZEROS_WORD).all())
 
 
+def test_gptq_to_awq_rejects_missing_asymmetric_zeros():
+    """Asymmetric GPTQ cannot infer per-group zero points."""
+    weight = _make_weight(64, 256, seed=7)
+    qweight, scales, _ = gptq_repack.quantize_gptq(weight, sym=False)
+
+    with pytest.raises(ValueError, match='asymmetric.*qzeros'):
+        gptq_repack.gptq_to_awq(qweight, scales, sym=False)
+
+
 def test_gptq_to_awq_verify_accepts_synthesized_symmetric_zeros():
     """Verify=True must not reject the synthesized symmetric zero words.
 
@@ -396,6 +405,17 @@ def test_normalizer_synthesizes_missing_qzeros():
     assert bool((out['a.qzeros'] == AWQ_SYMMETRIC_QZEROS_WORD).all())
 
 
+def test_normalizer_rejects_missing_asymmetric_zeros():
+    """End-of-stream synthesis is valid only for symmetric GPTQ."""
+    from lmdeploy.pytorch.weight_loader.model_weight_loader import normalize_gptq_weights
+
+    shard = [(name, tensor) for name, tensor in _gptq_shard('a.', seed=9)
+             if not name.endswith('qzeros')]
+
+    with pytest.raises(ValueError, match='asymmetric.*qzeros'):
+        list(normalize_gptq_weights(iter(shard), sym=False))
+
+
 def test_normalizer_rejects_unknown_geometry():
     """Shapes matching neither geometry raise with both rules named."""
     from lmdeploy.pytorch.weight_loader.model_weight_loader import normalize_gptq_weights
@@ -589,7 +609,7 @@ def test_gptq_config_rejects_desc_act():
             }})())
 
 
-def test_convert_checkpoint_gathers_shards_and_rewrites_metadata(tmp_path):
+def test_convert_checkpoint_gathers_shards_and_rewrites_metadata(tmp_path, monkeypatch):
     """The offline converter crosses shards, drops identity g_idx, and rewrites
     the config to AWQ."""
     import json
@@ -613,7 +633,15 @@ def test_convert_checkpoint_gathers_shards_and_rewrites_metadata(tmp_path):
               str(src / 'model-00002.safetensors'))
     (src / 'model.safetensors.index.json').write_text(json.dumps({'weight_map': {}}))
     (src / 'config.json').write_text(json.dumps({
-        'quantization_config': {'quant_method': 'gptq', 'bits': 4, 'desc_act': False}}))
+        'quantization_config': {
+            'quant_method': 'gptq',
+            'bits': 4,
+            'group_size': 128,
+            'desc_act': False,
+            'format': 'gptq_v2',
+            'checkpoint_format': 'gptq_v2',
+        }
+    }))
     # Only the exact basename is rewritten; sibling configs pass through
     # byte for byte.
     (src / 'tokenizer_config.json').write_text('{"do_sample": true}')
@@ -627,12 +655,34 @@ def test_convert_checkpoint_gathers_shards_and_rewrites_metadata(tmp_path):
     converted = load_file(str(dst / 'model.safetensors'))
     assert 'lm_head.weight' in converted
     assert not any(name.endswith('g_idx') for name in converted)
-    reference = dict(normalize_gptq_weights(iter(a)))
+    reference = dict(normalize_gptq_weights(iter(a), checkpoint_format='gptq_v2'))
     for suffix in ('qweight', 'scales', 'qzeros'):
         assert torch.equal(converted[f'layers.0.mlp.down_proj.{suffix}'], reference[f'layers.0.mlp.down_proj.{suffix}'])
     config = json.loads((dst / 'config.json').read_text())
     assert config['quantization_config']['quant_method'] == 'awq'
+    assert config['quantization_config']['version'] == 'gemm'
+    assert 'format' not in config['quantization_config']
+    assert 'checkpoint_format' not in config['quantization_config']
     assert not os.path.exists(dst / 'model.safetensors.index.json')
+
+    from types import SimpleNamespace
+
+    from lmdeploy.messages import TurbomindEngineConfig
+    from lmdeploy.turbomind import converter
+
+    hf_config = SimpleNamespace(to_dict=lambda: config)
+    monkeypatch.setattr(converter, 'get_model_arch', lambda *_args, **_kwargs: ('Stub', hf_config))
+    monkeypatch.setattr(converter, '_build_quantized_formats', lambda *_args: [])
+    monkeypatch.setattr(converter, '_get_executable_dtypes', lambda *_args: ['float16'])
+    monkeypatch.setattr(converter, '_torch_dtype_to_cpp', lambda _dtype: 'float16')
+    monkeypatch.setattr(converter, '_get_and_verify_max_len', lambda *_args: 2048)
+    monkeypatch.setattr(converter, 'TrivialFormat', lambda **_kwargs: object())
+    monkeypatch.setattr(converter, 'WeightFormatResolver', lambda **_kwargs: object())
+    monkeypatch.setattr(converter, 'source_model_config', lambda _config: object())
+    monkeypatch.setattr(converter, 'get_registered_name', lambda *_args, **_kwargs: 'stub')
+    monkeypatch.setattr(converter, 'INPUT_MODELS', {'stub': lambda _config, **_kwargs: object()})
+    engine_config = TurbomindEngineConfig(dtype='float16', devices=[0], language_model_only=True)
+    converter.get_tm_config(str(dst), engine_config)
 
 
 def test_loader_flushes_leftover_through_rename_pipeline():

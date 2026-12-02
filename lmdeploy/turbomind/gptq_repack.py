@@ -177,13 +177,16 @@ def gptq_to_awq(qweight: torch.Tensor,
                 scales: torch.Tensor,
                 qzeros: torch.Tensor | None = None,
                 verify: bool = False,
-                checkpoint_format: str = 'gptq'):
+                checkpoint_format: str = 'gptq',
+                sym: bool = True):
     """Convert the GPTQ tensors of one linear to the AutoAWQ layout.
 
     Returns ``(qweight int32 [K, N // 8], scales float [G, N], qzeros int32
-    [G, N // 8])``. A missing ``qzeros`` synthesizes the symmetric zero
-    word, matching ``GPTQFormat.synthesize_zeros``.
+    [G, N // 8])``. A missing ``qzeros`` is valid only for symmetric GPTQ,
+    where the conversion synthesizes the canonical zero word.
     """
+    if qzeros is None and not sym:
+        raise ValueError('incomplete asymmetric GPTQ module: qzeros is required')
     validate_gptq_geometry(qweight, scales, qzeros)
     k8, n = qweight.shape
     k = k8 * 8
@@ -236,7 +239,10 @@ def gptq_to_awq(qweight: torch.Tensor,
     return awq_qweight, scales.contiguous(), awq_qzeros
 
 
-def convert_shard(gptq_shard: dict, verify: bool = False, checkpoint_format: str = 'gptq'):
+def convert_shard(gptq_shard: dict,
+                  verify: bool = False,
+                  checkpoint_format: str = 'gptq',
+                  sym: bool = True):
     """Convert one GPTQ shard dict to the AutoAWQ shard dict.
 
     ``gptq_shard`` maps the bare suffixes ``qweight`` / ``scales`` /
@@ -246,8 +252,9 @@ def convert_shard(gptq_shard: dict, verify: bool = False, checkpoint_format: str
     qweight = gptq_shard['qweight']
     scales = gptq_shard['scales']
     qzeros = gptq_shard.get('qzeros')
-    out = dict(zip(('qweight', 'scales', 'qzeros'), gptq_to_awq(qweight, scales, qzeros,
-                                                               checkpoint_format=checkpoint_format)))
+    out = dict(zip(('qweight', 'scales', 'qzeros'),
+                   gptq_to_awq(qweight, scales, qzeros,
+                               checkpoint_format=checkpoint_format, sym=sym)))
     err = 0.0
     if verify:
         from .ct_repack import awq_dequant
@@ -262,15 +269,16 @@ def convert_shard(gptq_shard: dict, verify: bool = False, checkpoint_format: str
 
 
 def _rewrite_quant_config(config: dict) -> dict:
-    """Rewrite GPTQ quantization metadata to the AWQ layout the output uses."""
+    """Rewrite GPTQ quantization metadata to the emitted AWQ layout."""
     rewritten = dict(config)
     quant_config = rewritten.get('quantization_config')
     if isinstance(quant_config, dict) and quant_config.get('quant_method') == 'gptq':
         quant_config = dict(quant_config)
         quant_config['quant_method'] = 'awq'
+        quant_config['version'] = 'gemm'
         quant_config.pop('desc_act', None)
-        # The output is plain AWQ; the source format marker is stale.
         quant_config.pop('checkpoint_format', None)
+        quant_config.pop('format', None)
         rewritten['quantization_config'] = quant_config
     return rewritten
 
@@ -293,6 +301,7 @@ def convert_checkpoint(src: str, dst: str, verify: bool = False):
     staged: dict[str, dict[str, torch.Tensor]] = {}
     passthrough: dict[str, torch.Tensor] = {}
     checkpoint_format = 'gptq'
+    sym = True
     for fname in sorted(os.listdir(src)):
         spath = os.path.join(src, fname)
         if fname.endswith('.safetensors'):
@@ -314,6 +323,7 @@ def convert_checkpoint(src: str, dst: str, verify: bool = False):
             if isinstance(quant_config, dict):
                 from lmdeploy.pytorch.config import _resolve_gptq_checkpoint_format
                 checkpoint_format = _resolve_gptq_checkpoint_format(quant_config)
+                sym = bool(quant_config.get('sym', True))
             with open(os.path.join(dst, fname), 'w') as f:
                 json.dump(_rewrite_quant_config(config), f)
         elif fname.endswith('model.safetensors.index.json'):
@@ -325,7 +335,10 @@ def convert_checkpoint(src: str, dst: str, verify: bool = False):
 
     out: dict[str, torch.Tensor] = dict(passthrough)
     for prefix, shard in staged.items():
-        out_shard, shard_err = convert_shard(shard, verify=verify, checkpoint_format=checkpoint_format)
+        out_shard, shard_err = convert_shard(shard,
+                                             verify=verify,
+                                             checkpoint_format=checkpoint_format,
+                                             sym=sym)
         err = max(err, shard_err)
         names.append(prefix)
         for suffix, tensor in out_shard.items():

@@ -130,7 +130,8 @@ class BaseSpecProposer:
                                model_path,
                                device=self.device,
                                normalize_quant=quant_config is not None and quant_config.load_normalize(),
-                               checkpoint_format=checkpoint_format)
+                               checkpoint_format=checkpoint_format,
+                               sym=quant_config is None or bool(quant_config.get('sym', True)))
         self.model = patched_model
         self.target_model = target_model
 
