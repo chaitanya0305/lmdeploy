@@ -25,6 +25,9 @@ class _StubImpl:
     def update_weights(self, *args, **kwargs):
         pass
 
+    def _release(self):
+        pass
+
 
 class _FakeBackend:
 
@@ -126,3 +129,46 @@ def _quantize(w_dense: torch.Tensor):
     codes = ((mag.to(torch.uint8) & 0x7) | (sign << 3)).view(n, k)
     bits = codes[..., 0::2] | (codes[..., 1::2] << 4)
     return bits, scale.view(n, k // 16).to(torch.float8_e4m3fn), (2688.0 / amax_w).float()
+
+
+def test_uneven_fused_sections_keep_source_and_target_boundaries(monkeypatch):
+    """Each original projection is partitioned before local fused placement."""
+    sources = [torch.full((264, 128), value, dtype=torch.uint8) for value in (1, 2)]
+
+    for rank, local_rows in ((0, 136), (1, 128)):
+        _patch_rank_ctx(monkeypatch, tp=2, rank=rank)
+        module = MergedTmQuantLinear(256, [264, 264], lane='nvfp4', bias=False,
+                                     device=torch.device('cpu'))
+        fused = torch.cat(sources)
+        shards = module.weight_packed.weight_spliter(fused)
+        for shard_id, shard in enumerate(shards):
+            module.weight_loader(module.weight_packed, shard, shard_id)
+
+        assert module.all_out_features == [local_rows, local_rows]
+        assert torch.equal(module.weight_packed,
+                           torch.cat([source[:136] if rank == 0 else source[136:] for source in sources]))
+
+
+def test_qkv_fused_checkpoint_splitters_cover_all_parameter_kinds(monkeypatch):
+    _patch_rank_ctx(monkeypatch, tp=1, rank=0)
+    module = QKVTmQuantLinear(256, 4, 2, 32, 32, lane='nvfp4', bias=True,
+                              device=torch.device('cpu'))
+    sections = (128, 64, 64)
+
+    for param, trailing in ((module.weight_packed, (128, )),
+                            (module.weight_scale, (16, )),
+                            (module.bias, ())):
+        fused = torch.arange(sum(sections)).reshape((-1, ) + (1, ) * len(trailing))
+        fused = fused.expand((sum(sections), ) + trailing).to(param.dtype)
+        assert tuple(part.shape[0] for part in param.weight_spliter(fused)) == sections
+
+    global_scale = torch.tensor([3.0])
+    split_scales = module.weight_global_scale.weight_spliter(global_scale)
+    assert len(split_scales) == 3
+    assert all(torch.equal(scale, global_scale) for scale in split_scales)
+
+    module.sleep_release(level=2)
+    assert module.bias.device.type == 'cpu'
+    assert all(param.device.type == 'meta'
+               for name, param in module.named_parameters(recurse=False)
+               if name != 'bias')

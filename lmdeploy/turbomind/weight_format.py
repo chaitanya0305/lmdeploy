@@ -554,6 +554,8 @@ class NVFP4Format(WeightFormat):
                 'NVFP4 global_scale is not finite (uninitialized or corrupt '
                 'checkpoint metadata); refusing to pack a bundle whose '
                 'epilogue scale would be garbage')
+        if bool((gs == 0).any()):
+            raise ValueError('NVFP4 global_scale must be non-zero before reciprocal conversion')
         tensors['global_scale'] = torch.reciprocal(gs.reshape(1))
         return tensors
 

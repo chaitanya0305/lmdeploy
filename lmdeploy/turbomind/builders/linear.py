@@ -88,13 +88,24 @@ def _dequant_linear(linear: Linear, *, dtype: torch.dtype) -> Linear:
 
 
 def dequant_mixed(*linears: Linear | None, dtype: torch.dtype) -> tuple[Linear | None, ...]:
-    """Dequantize linears to a common trivial format when formats differ.
+    """Dequantize linears when formats or per-tensor values differ.
 
-    Trivial inputs round-trip safely through ``_dequant_linear``.
-    None args pass through unchanged.
+    A fused quantized tensor can retain only one value for each per-tensor kind. Equal formats are therefore
+    insufficient: Q/K/V projections with distinct NVFP4 global scales must first become ordinary dense weights.
     """
-    formats = {linear.weight_format for linear in linears if linear is not None}
-    if len(formats) <= 1:
+    present = [linear for linear in linears if linear is not None]
+    formats = {linear.weight_format for linear in present}
+    scalars_match = True
+    for kind in _PER_TENSOR_KINDS:
+        values = [linear.tensors.get(kind) for linear in present]
+        non_null_values = [value for value in values if value is not None]
+        if len(non_null_values) != len(values):
+            scalars_match = not non_null_values
+        elif non_null_values:
+            scalars_match = all(torch.equal(non_null_values[0], value) for value in non_null_values[1:])
+        if not scalars_match:
+            break
+    if len(formats) <= 1 and scalars_match:
         return linears
     return tuple(
         _dequant_linear(linear, dtype=dtype) if linear is not None else linear

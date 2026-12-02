@@ -48,6 +48,31 @@ def test_split_qkv_passes_global_scale_through():
         assert torch.equal(part.tensors['global_scale'], tensors['global_scale'])
 
 
+
+def test_qkv_mismatched_global_scales_dequantize_before_fusion():
+    """A fused QKV tensor cannot represent three distinct epilogue scales."""
+    from lmdeploy.turbomind.builders.attention import fuse_qkv
+    from lmdeploy.turbomind.builders.linear import Linear, dequant_mixed
+
+    def make_linear(global_scale):
+        fmt = NVFP4Format()
+        tensors = fmt.finalize({
+            'weight': torch.ones((16, 8), dtype=torch.uint8),
+            'scales': torch.ones((1, 8), dtype=torch.float8_e4m3fn),
+            'global_scale': torch.tensor([global_scale], dtype=torch.float32),
+        })
+        return Linear(tensors=tensors, weight_format=fmt)
+
+    linears = (make_linear(2.0), make_linear(4.0), make_linear(8.0))
+    expected = torch.cat(
+        [linear.weight_format.dequant(linear.tensors, torch.float16)['weight'] for linear in linears], dim=-1)
+
+    q, k, v = dequant_mixed(*linears, dtype=torch.float16)
+    fused = fuse_qkv(q, k, v, tp=1)
+
+    assert 'global_scale' not in fused.tensors
+    torch.testing.assert_close(fused.tensors['weight'], expected)
+
 def test_w1w3_merge_rejects_mismatched_global_scales():
     """The merged w1w3 layout has one global-scale slot and the merge keeps
     only the first input's per-tensor tensors: separately-quantized gate/up

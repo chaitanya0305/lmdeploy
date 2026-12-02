@@ -39,7 +39,7 @@ from lmdeploy.pytorch.weight_loader.model_weight_loader import default_weight_lo
 
 from ..utils import chunk_aligned, get_distribute_size
 from .base import LinearBase
-from .utils import QKVMixin
+from .utils import QKVMixin, check_qkv_split_layout
 
 _LANE_COMPUTE_DTYPE = {'nvfp4': torch.float16, 'ct_fp8': torch.bfloat16}
 _FP8_DTYPE = torch.float8_e4m3fn
@@ -195,9 +195,14 @@ class TmQuantLinearMixin:
                     'off by the global scale)')
         self.impl.update_weights(weights, scales, global_scales, biases)
 
-    def sleep_release(self):
-        """Release the native packed handles ahead of ``Module.to``."""
+    def sleep_release(self, level: int = 1):
+        """Release packed handles and level-two checkpoint storages."""
         self.impl._release()
+        if level == 2 and self.cpu_resident:
+            for name, param in tuple(self._parameters.items()):
+                if name != 'bias' and param is not None:
+                    self._parameters[name] = nn.Parameter(torch.empty_like(param, device='meta'),
+                                                          requires_grad=False)
 
     def sleep_wakeup(self):
         """Re-pack from the unchanged host params after wakeup."""
@@ -344,6 +349,7 @@ class MergedTmQuantLinear(TmQuantLinear):
         prefix: str = '',
     ):
         self.init_tp_args(is_tp, all_reduce=False, colwise=True, layer_type=layer_type)
+        self.split_section = list(all_out_features)
         if out_names is None:
             out_names = torch.arange(len(all_out_features)).tolist()
         self.out_names_map = dict((name, idx) for idx, name in enumerate(out_names))
@@ -364,6 +370,31 @@ class MergedTmQuantLinear(TmQuantLinear):
             prefix=prefix,
         )
         self.shard_sections = list(self.all_out_features)
+        self.setup_loaders()
+
+    def setup_loaders(self):
+        """Attach loaders and fused-checkpoint splitters to every parameter."""
+        super().setup_loaders()
+        for name, param in self.named_parameters(recurse=False):
+            if param is None:
+                continue
+            param.weight_spliter = (self.global_scale_spliter
+                                    if name == 'weight_global_scale' else self.weight_spliter)
+
+    def weight_spliter(self, loaded_weight: torch.Tensor):
+        """Split a fused checkpoint tensor at its original output sections."""
+        return loaded_weight.split(self.split_section, dim=0)
+
+    def global_scale_spliter(self, loaded_weight: torch.Tensor):
+        """Duplicate one fused per-tensor scale for every logical
+        projection."""
+        return (loaded_weight, ) * self.num_shards
+
+    def _target_shard(self, param: torch.nn.Parameter, idx: int):
+        """View one rank-local target section independently of source
+        chunks."""
+        start = sum(self.all_out_features[:idx])
+        return param.data.narrow(0, start, self.all_out_features[idx])
 
     def global_scale_loader(self, param: torch.nn.Parameter, loaded_weight: torch.Tensor, shard_id: Any | None = None):
         """Load one shard's per-tensor global scale.
@@ -381,11 +412,11 @@ class MergedTmQuantLinear(TmQuantLinear):
     def weight_loader(self, param: torch.nn.Parameter, loaded_weight: torch.Tensor, shard_id: Any = 0):
         """Weight loader splitting the fused parameter rows by shard."""
         idx = self.out_names_map[shard_id]
-        param_w = param.data.split(self.all_out_features, 0)[idx]
+        param_w = self._target_shard(param, idx)
         if param._weight_type == 'bias':
             weight = chunk_aligned(loaded_weight, self.tp, 0, 8)[self.tp_rank]
         else:
-            weight = chunk_aligned(loaded_weight, self.tp, 0, 1)[self.tp_rank]
+            weight = chunk_aligned(loaded_weight, self.tp, 0, 8)[self.tp_rank]
         param_w.copy_(weight)
 
 
@@ -447,9 +478,23 @@ class QKVTmQuantLinear(MergedTmQuantLinear, QKVMixin):
             chunk_size = world_size // self.num_replicate_kv_heads
             chunk_idx = rank // self.num_replicate_kv_heads
 
-        param_w = param.data.split(self.all_out_features, 0)[idx]
+        param_w = self._target_shard(param, idx)
         if param._weight_type == 'bias':
             weight = chunk_aligned(loaded_weight, chunk_size, 0, 8)[chunk_idx]
         else:
-            weight = chunk_aligned(loaded_weight, chunk_size, 0, 1)[chunk_idx]
+            weight = chunk_aligned(loaded_weight, chunk_size, 0, 8)[chunk_idx]
         param_w.copy_(weight)
+
+    def weight_spliter(self, loaded_weight: torch.Tensor, layout: str = 'default'):
+        """Split fused QKV checkpoint tensors in source layout."""
+        check_qkv_split_layout(layout)
+        if layout == 'default':
+            return loaded_weight.split(self.qkv_split_section, dim=0)
+        assert self.head_size == self.head_size_v
+        heads = [section // self.head_size for section in self.qkv_split_section]
+        kv_heads = heads[-1]
+        loaded_weight = loaded_weight.unflatten(0, (kv_heads, -1, self.head_size))
+        q = loaded_weight[:, :-2].flatten(0, 2)
+        k = loaded_weight[:, -2].flatten(0, 1)
+        v = loaded_weight[:, -1].flatten(0, 1)
+        return q, k, v

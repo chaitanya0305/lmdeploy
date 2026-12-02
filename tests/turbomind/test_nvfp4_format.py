@@ -122,6 +122,10 @@ def test_nvfp4_finalize_rejects_gs_less_bundle_loudly():
     with pytest.raises(ValueError, match='not finite'):
         fmt.finalize(garbage)
 
+    zero = dict(tensors, global_scale=torch.zeros((1, ), dtype=torch.float32))
+    with pytest.raises(ValueError, match='non-zero'):
+        fmt.finalize(zero)
+
 
 def test_nvfp4_dequant_e2m1_table():
     fmt = NVFP4Format()
