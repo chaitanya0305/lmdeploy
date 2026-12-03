@@ -153,6 +153,9 @@ def _tm_legacy_env_state(legacy_env, raw):
     return state if state in _TM_KERNEL_STATES else 'auto'
 
 
+_TM_KERNELS_PARSE_CACHE: dict[str, dict[str, str | None]] = {}
+
+
 def parse_tm_kernels(env_value=None):
     """Parse LMDEPLOY_TM_KERNELS into per-class explicit states.
 
@@ -164,9 +167,16 @@ def parse_tm_kernels(env_value=None):
     classes stay silent for forward compatibility, and an invalid state
     for a known class warns and defers that class to the global token (or
     the legacy env when no global token is set).
+
+    Results are memoized per raw env string: tm_kernel_state() runs on
+    every module build, and re-parsing would re-emit the invalid-entry
+    warnings once per linear.
     """
     if env_value is None:
         env_value = os.getenv('LMDEPLOY_TM_KERNELS', '')
+    cached = _TM_KERNELS_PARSE_CACHE.get(env_value)
+    if cached is not None:
+        return cached
     global_state = None
     explicit = dict.fromkeys(_TM_KERNEL_CLASSES)
     decided = set()
@@ -197,6 +207,7 @@ def parse_tm_kernels(env_value=None):
         for name, state in explicit.items():
             if state is None:
                 explicit[name] = global_state
+    _TM_KERNELS_PARSE_CACHE[env_value] = explicit
     return explicit
 
 
