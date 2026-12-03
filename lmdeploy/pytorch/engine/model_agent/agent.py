@@ -390,6 +390,11 @@ class BaseModelAgent:
         trust_remote_code (bool): Trust remote code
     """
 
+    # ct staging across one update transaction (buckets until finished).
+    # Class-level default so agents built through ``__new__`` (engine test
+    # doubles) see ``None`` instead of missing the attribute.
+    _ct_normalize_state: dict | None = None
+
     def __init__(
         self,
         model_path: str,
@@ -1997,7 +2002,8 @@ class BaseModelAgent:
         Group-128 dense ct checkpoints normalize to the canonical AWQ layout at load time; group-32 packed ct keys (MoE
         experts) are consumed raw and must pass through untouched.
         """
-        quant_config = self.model_config.quant_config
+        model_config = getattr(self, 'model_config', None)
+        quant_config = getattr(model_config, 'quant_config', None)
         return (getattr(quant_config, 'quant_method', None) == 'compressed-tensors'
                 and getattr(quant_config, 'group_size', None) == 128)
 
