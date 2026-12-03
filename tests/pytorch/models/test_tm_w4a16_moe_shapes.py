@@ -111,6 +111,7 @@ def test_qwen3_next_moe_normalizes_singleton_shared_expert_plane():
     moe.shared_expert = _SharedExpert()
     moe.shared_expert_gate = _SharedGate()
     moe._all_reduce = False
+    moe._plain_ep_reduce_shared = False
 
     output = moe(torch.zeros(2, 3, 4))
 
@@ -194,12 +195,21 @@ def test_meta_moe_decoders_normalize_singleton_shared_expert_plane(module_type):
 def test_qwen3_next_owns_combined_reduction_under_pure_ep(monkeypatch):
     import lmdeploy.pytorch.models.qwen3_next as qwen3_next
 
-    dist_config = SimpleNamespace(dp=1, moe_tp=1, world_size=2)
+    dist_config = SimpleNamespace(dp=1, moe_tp=1, world_size=2, ep=2)
     manager = SimpleNamespace(current_context=lambda: SimpleNamespace(dist_config=dist_config))
+    moe_build_kwargs = {}
     monkeypatch.setattr(qwen3_next, 'get_dist_manager', lambda: manager)
     monkeypatch.setattr(qwen3_next, 'build_rowwise_linear', lambda *_args, **_kwargs: nn.Identity())
     monkeypatch.setattr(qwen3_next, 'SoftmaxTopK', lambda *_args, **_kwargs: nn.Identity())
-    monkeypatch.setattr(qwen3_next, 'build_fused_moe', lambda *_args, **_kwargs: nn.Identity())
+
+    def _fake_build_fused_moe(*_args, **kwargs):
+        moe_build_kwargs.update(kwargs)
+        return nn.Identity()
+
+    monkeypatch.setattr(qwen3_next, 'build_fused_moe', _fake_build_fused_moe)
+    # The flag resolves through nn.moe.base's own dist-manager import; pin it
+    # to the plain-EP value this test scenario fixes.
+    monkeypatch.setattr(qwen3_next, 'ep_routed_reduce_required', lambda: True)
     monkeypatch.setattr(qwen3_next, 'Qwen3NextMLP', lambda *_args, **_kwargs: nn.Identity())
     monkeypatch.setattr(qwen3_next.torch.nn, 'Linear', lambda *_args, **_kwargs: nn.Identity())
     config = PretrainedConfig()
@@ -213,6 +223,11 @@ def test_qwen3_next_owns_combined_reduction_under_pure_ep(monkeypatch):
     block = Qwen3NextSparseMoeBlock(config, layer_idx=0)
 
     assert block._all_reduce is True
+    # Plain EP delegates the single routed sum to the route (the flag is a
+    # no-op on the DeepEP producers) and reduces only the sharded shared
+    # expert in forward.
+    assert moe_build_kwargs['all_reduce'] is True
+    assert block._plain_ep_reduce_shared is True
 
 
 class _FakeAllReduce(nn.Module):
