@@ -404,7 +404,10 @@ class FusedMoETmW4A16(FusedMoEBase):
         if self.ep > 1:
             # Every rank owns one expert subset. Either reconstruct routed
             # output here, or let a caller reduce routed plus TP-sharded
-            # shared output together; never perform both reductions.
+            # shared output together; never perform both reductions. Kimi-style
+            # callers reduce only shared under EP and set this flag through
+            # ep_routed_reduce_required() — see the CONTRACT comment in
+            # kimi_k2_language.KimiK2MoE.__init__.
             if self.all_reduce:
                 torch.distributed.all_reduce(state['hidden_states'], group=self.ep_group)
             return {'hidden_states': state['hidden_states'], 'moe_type': moe_type}

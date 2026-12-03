@@ -310,3 +310,51 @@ def test_kimi_k2_delegates_plain_ep_routed_reduction(monkeypatch, ep, expected):
     kimi.KimiK2MoE(config, layer_idx=0)
 
     assert captured['all_reduce'] is expected
+
+
+def test_kimi_ep_combine_never_reduces_routed(monkeypatch):
+    """Block-level contract pin: under EP, Kimi's combine all-reduces ONLY the
+    shared expert; routed completeness is the producer's job (the route flag).
+    If this test starts seeing the routed tensor all-reduced here, the route
+    sum and the block sum would both apply — the exact double-reduction
+    regression this stack already hit once."""
+    import lmdeploy.pytorch.models.kimi_k2_language as kimi
+
+    block = kimi.KimiK2MoE.__new__(kimi.KimiK2MoE)
+    block._all_reduce = True
+    block._shared_expert_tp_group = 'mlp-group'
+    block.experts = SimpleNamespace(ep=2, tp_group='unused')
+
+    routed = torch.full((2, 3), 1.0)
+    shared = torch.full((2, 3), 2.0)
+    seen = []
+    # kimi uses lmdeploy's dist wrapper, not torch.distributed directly.
+    monkeypatch.setattr(kimi.dist, 'all_reduce',
+                        lambda tensor, group=None: seen.append((id(tensor), group)))
+
+    out = block._combine_expert_outputs(routed, shared)
+
+    assert torch.equal(out, torch.full((2, 3), 3.0))
+    assert seen == [(id(shared), 'mlp-group')]
+
+
+def test_kimi_tp_combine_reduces_routed_and_shared(monkeypatch):
+    """Non-EP control: with the route reduce off, Kimi's TP branch adds shared
+    and all-reduces the sum once over the world group."""
+    import lmdeploy.pytorch.models.kimi_k2_language as kimi
+
+    block = kimi.KimiK2MoE.__new__(kimi.KimiK2MoE)
+    block._all_reduce = True
+    block._shared_expert_tp_group = 'mlp-group'
+    block.experts = SimpleNamespace(ep=1, tp_group='world-group', tp_reduce_dtype=None)
+
+    routed = torch.full((2, 3), 1.0)
+    shared = torch.full((2, 3), 2.0)
+    seen = []
+    monkeypatch.setattr(kimi.dist, 'all_reduce',
+                        lambda tensor, group=None: seen.append((id(tensor), group)))
+
+    out = block._combine_expert_outputs(routed, shared)
+
+    assert torch.equal(out, torch.full((2, 3), 3.0))
+    assert seen == [(id(out), None)]

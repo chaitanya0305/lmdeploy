@@ -22,6 +22,12 @@ def ep_routed_reduce_required() -> bool:
     grouped TurboMind routes return rank-local expert partials, so a caller
     whose shared expert stays replicated must let the route perform the
     single EP sum instead of reducing again at block level.
+
+    Consumers: qwen3_5_moe / meta_moe / interns2_mobius (replicated shared
+    expert) and kimi_k2_language, whose EP combine reduces only the
+    TP-sharded shared expert. Do not drop this flag from a caller to
+    "simplify": blocks that reduce only shared under EP depend on it for
+    exactly-once routed reduction, and on the DeepEP route it is a no-op.
     """
     dist_config = get_dist_manager().current_context().dist_config
     return dist_config.dp == 1 and dist_config.ep > 1
