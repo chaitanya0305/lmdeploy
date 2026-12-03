@@ -37,6 +37,7 @@ from .deepseek_v2 import (
     DeepseekV2MLP,
     DeepseekV2Model,
     DeepseekV2MoE,
+    _permute_mla_rotary_weight,
     yarn_get_mscale,
 )
 from .patch import add_prefix
@@ -115,14 +116,15 @@ def _load_fused_qkv_a_weight(name: str, loaded_weight: torch.Tensor, params_dict
     if param is None:
         return False
 
-    if (shard_id == 1 and config.qk_rope_head_dim > 0
-            and not name.endswith('.weight_scale_inv')):
+    if shard_id == 1 and config.qk_rope_head_dim > 0:
+        # Delegate to the shared helper: it skips packed-scale keys
+        # (weight_scale_inv / weight_global_scale / blocked weight_scale,
+        # none of which carry rotary rows) and permutes packed qweight /
+        # scales along their physical axes for the quantized lanes.
         kv_dim = config.kv_lora_rank + config.qk_rope_head_dim
-        loaded_weight = loaded_weight.to(param.device).unflatten(0, (-1, kv_dim))
-        rope_weight = loaded_weight[:, config.kv_lora_rank:]
-        rope_weight = rope_weight.unflatten(1, (-1, 2)).transpose(1, 2).flatten(1, 2)
-        loaded_weight[:, config.kv_lora_rank:] = rope_weight
-        loaded_weight = loaded_weight.flatten(0, 1)
+        loaded_weight = _permute_mla_rotary_weight(name, loaded_weight, kv_dim,
+                                                   config.kv_lora_rank, param.device,
+                                                   getattr(param, '_tm_scale_block_out', 1))
 
     load_weight(param, loaded_weight, shard_id=shard_id)
     return True
