@@ -586,6 +586,14 @@ class GptOssForCausalLM(nn.Module, DeployModelMixinV1, CudaGraphMixin):
             # _load_weight_experts_gate_up) instead of KeyError-ing below.
             if param_name not in params_dict:
                 return
+            # The down bias parameter is CPU-resident like the packed lanes:
+            # keep the checkpoint tensor on the host instead of round-tripping
+            # it through CUDA for the copy back (see the mxfp4 note in
+            # _load_weight_experts_gate_up).
+            param = params_dict[param_name]
+            for expert_id in range(num_experts):
+                load_weight(param, loaded_weight[expert_id], expert_id=expert_id, shard_id='down')
+            return
         elif 'down_proj' in name:
             param_name = name.replace('experts.down_proj', 'experts.experts.down.weight')
             loaded_weight = loaded_weight.transpose(1, 2)
