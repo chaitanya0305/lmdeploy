@@ -51,6 +51,21 @@ class TmQuantLinearMixin:
     lane: str
     cpu_resident = True
 
+    def get_unquantized_weight(self, out_dtype: torch.dtype) -> torch.Tensor:
+        """The unquantized identity runs through the native channel.
+
+        The default CPU-direct packing keeps the packed weights on the host,
+        so the eye activation would reach the device GEMM from the host.
+        MLA absorption is served by the ``cpu_resident=False`` modules
+        instead; refuse the host-resident ones loudly.
+        """
+        if self.cpu_resident:
+            raise NotImplementedError(
+                'CPU-resident TurboMind float-quantized linears cannot serve '
+                'get_unquantized_weight: the packed weights live on the host '
+                'while the native GEMM channel runs on the device.')
+        return super().get_unquantized_weight(out_dtype)
+
     @property
     def _fp8_block_out(self):
         """ct_fp8 scale layout: 1 = per-channel, 128 = blocked."""
@@ -555,7 +570,21 @@ class QKVTmQuantLinear(MergedTmQuantLinear, QKVMixin):
             chunk_idx = rank // self.num_replicate_kv_heads
 
         param_w = self._target_shard(param, idx)
-        align = 1 if param._weight_type == 'weight_scale' and self._fp8_block_out != 1 else 8
+        # Chunk at head granularity like the dense QKV loader, expressed in
+        # the param's row units: packed weights, fp8 weights and per-channel
+        # scales carry one row per channel (head_size rows per head), nvfp4
+        # scales one row per 16 channels. A flat alignment splits by
+        # ceil-counts and disagrees with the front-heavy head distribution
+        # whenever heads per rank are uneven. Blocked scales never shard
+        # (tp > 1 is refused at construction).
+        if param._weight_type == 'weight_scale':
+            if self._fp8_block_out != 1:
+                align = 1
+            else:
+                rows_per_head = self.head_size_v if shard_id == 'v' else self.head_size
+                align = rows_per_head // 16 if self.lane == 'nvfp4' else rows_per_head
+        else:
+            align = self.head_size_v if shard_id == 'v' else self.head_size
         weight = chunk_aligned(loaded_weight, chunk_size, 0, align)[chunk_idx]
         param_w.copy_(weight)
 
