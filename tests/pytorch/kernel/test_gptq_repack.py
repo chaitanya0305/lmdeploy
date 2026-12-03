@@ -430,7 +430,7 @@ def test_normalizer_rejects_stray_qweight():
     """A qweight without scales means a corrupt stream and raises."""
     from lmdeploy.pytorch.weight_loader.model_weight_loader import normalize_gptq_weights
 
-    with pytest.raises(ValueError, match='no scales'):
+    with pytest.raises(ValueError, match='missing scales'):
         list(normalize_gptq_weights(iter([('a.qweight', torch.zeros(4, 8, dtype=torch.int32))])))
 
 
@@ -571,7 +571,7 @@ def test_finalize_flushes_missing_qzeros_and_rejects_strays():
     # A qweight without scales anywhere is a corrupt sequence: raise.
     state = new_gptq_normalize_state()
     list(normalize_gptq_weights(iter([('b.qweight', torch.zeros(4, 8, dtype=torch.int32))]), state))
-    with pytest.raises(ValueError, match='no scales'):
+    with pytest.raises(ValueError, match='missing scales'):
         list(finalize_gptq_weights(state))
 
 

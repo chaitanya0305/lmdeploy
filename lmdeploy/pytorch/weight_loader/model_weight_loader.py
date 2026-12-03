@@ -148,6 +148,11 @@ def normalize_ct_weights(iterator, state: dict | None = None):
         if not owns_state:
             tensor = tensor.clone()
         shard = staged.setdefault(prefix, {})
+        if suffix in shard:
+            # A well-formed checkpoint delivers each quant key once; a
+            # repeated key means a corrupt weight index — refuse instead of
+            # silently letting the last writer win.
+            raise ValueError(f'Duplicate compressed-tensors key {name!r} staged for {prefix!r}.')
         if suffix == 'weight_packed' and 'weight_shape' in shard:
             _validate_weight_shape(prefix, shard['weight_shape'], tensor)
         shard[suffix] = tensor
@@ -219,8 +224,9 @@ def _gptq_flush_staged(staged, converted, keep, checkpoint_format='gptq', sym=Tr
     for prefix, shard in list(staged.items()):
         if prefix == keep:
             continue
-        if 'scales' not in shard:
-            raise ValueError(f'Quant shard for {prefix!r} has no scales; '
+        missing = [key for key in ('qweight', 'scales') if key not in shard]
+        if missing:
+            raise ValueError(f'Quant shard for {prefix!r} is missing {", ".join(missing)}; '
                              'check the checkpoint integrity.')
         staged.pop(prefix)
         converted.add(prefix)
@@ -309,9 +315,11 @@ def normalize_gptq_weights(iterator,
         prefix = name[:-len(suffix)]
         if prefix in converted:
             # The module already converted. A symmetric GPTQ checkpoint
-            # stores the constant 7 (= zero point 8 minus one), which the
-            # synthesized pad already represents.
-            if suffix == 'qzeros' and bool((gptq_repack.unpack_u4_lsb(tensor) == 7).all()):
+            # stores a constant zero point the synthesized pad already
+            # represents: v1 keeps the +1 offset (stored 7 = zero point 8
+            # minus one), v2 stores the raw value (8).
+            tolerance = 8 if checkpoint_format == 'gptq_v2' else 7
+            if suffix == 'qzeros' and bool((gptq_repack.unpack_u4_lsb(tensor) == tolerance).all()):
                 continue
             raise ValueError(f'Duplicate quant key {name!r} after {prefix} converted.')
         shard = staged.setdefault(prefix, {})
@@ -320,6 +328,8 @@ def normalize_gptq_weights(iterator,
             # whose scales land in a later bucket would convert from a stale
             # view. The ct normalizer makes the same defensive copy.
             tensor = tensor.clone()
+        if suffix in shard:
+            raise ValueError(f'Duplicate quant key {name!r} staged for {prefix!r}.')
         shard[suffix] = tensor
         if len(shard) == len(_GPTQ_SUFFIXES):
             staged.pop(prefix)
