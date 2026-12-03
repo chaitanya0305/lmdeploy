@@ -275,3 +275,38 @@ def test_replicated_shared_blocks_delegate_ep_reduction(monkeypatch, module_name
     getattr(module, block_name)(config, layer_idx=0)
 
     assert captured['all_reduce'] is True
+
+
+@pytest.mark.parametrize(('ep', 'expected'), [(2, True), (1, False)])
+def test_kimi_k2_delegates_plain_ep_routed_reduction(monkeypatch, ep, expected):
+    """Kimi's EP combine handles only the shared expert, so the grouped route
+    must sum the routed partials; on TP/DP topologies Kimi keeps the route
+    reduce off exactly as before."""
+    import lmdeploy.pytorch.models.kimi_k2_language as kimi
+    import lmdeploy.pytorch.nn.moe.base as moe_base
+
+    captured = {}
+    dist_config = SimpleNamespace(dp=1, tp=1, ep=ep, world_size=ep, enable_eplb=False)
+    context = SimpleNamespace(dist_config=dist_config, mlp_tp_group=None, ep_rank=0)
+    manager = SimpleNamespace(current_context=lambda: context)
+    monkeypatch.setattr(kimi, 'get_dist_manager', lambda: manager)
+    monkeypatch.setattr(moe_base, 'get_dist_manager', lambda: manager)
+    monkeypatch.setattr(kimi, 'MoEGate', lambda *_args, **_kwargs: nn.Identity())
+    monkeypatch.setattr(kimi, 'build_fused_moe',
+                        lambda *_args, **kwargs: captured.update(kwargs) or nn.Identity())
+    monkeypatch.setattr(kimi, 'KimiK2MLP', lambda *_args, **_kwargs: nn.Identity())
+    config = PretrainedConfig()
+    config.hidden_size = 16
+    config.moe_intermediate_size = 8
+    config.n_routed_experts = 4
+    config.num_experts_per_tok = 2
+    config.norm_topk_prob = True
+    config.routed_scaling_factor = 1.0
+    config.topk_method = 'greedy'
+    config.n_group = 1
+    config.topk_group = 1
+    config.n_shared_experts = 1
+
+    kimi.KimiK2MoE(config, layer_idx=0)
+
+    assert captured['all_reduce'] is expected

@@ -34,7 +34,7 @@ from lmdeploy.pytorch.nn.linear import (
     build_o_proj,
     build_rowwise_linear,
 )
-from lmdeploy.pytorch.nn.moe import MoeType, build_fused_moe
+from lmdeploy.pytorch.nn.moe import MoeType, build_fused_moe, ep_routed_reduce_required
 from lmdeploy.pytorch.nn.rotary_embedding import (
     get_rope_parameters,
     get_rope_theta,
@@ -384,7 +384,12 @@ class KimiK2MoE(nn.Module):
         world_size = dist_config.world_size
         self._shared_expert_tp_group = getattr(
             getattr(dist_ctx, 'mlp_tp_group', None), 'gpu_group', None)
-        moe_all_reduce = dp > 1 and dist_config.tp > 1
+        # Kimi's EP combine reduces only the TP-sharded shared expert and
+        # assumes a complete routed result (the DeepEP contract). The grouped
+        # TurboMind routes return rank-local partials instead, so under plain
+        # EP they must perform the single routed sum themselves; on the DeepEP
+        # route the flag is a no-op (moe_reduce returns early at moe_tp == 1).
+        moe_all_reduce = (dp > 1 and dist_config.tp > 1) or ep_routed_reduce_required()
         if get_dist_manager().current_context().dist_config.enable_eplb:
             eplb_dispatch_info = EPLBManager.get_dispatch_info(
                 ep_rank=dist_ctx.ep_rank,
