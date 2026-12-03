@@ -310,9 +310,11 @@ def is_skipped_external(url, patterns):
     if '{' in url or '}' in url:  # template placeholders, e.g. {server_ip}
         return True
     host = urllib.parse.urlparse(url).netloc
-    if re.search(r'(localhost|0\.0\.0\.0|127\.0\.0\.1)', host):
+    if re.search(r'(localhost|0\.0\.0\.0|127\.0\.0\.1)', host, re.IGNORECASE):
         return True
-    return any(re.search(p, url) for p in patterns)
+    # Extraction is case-insensitive (mixed-case GitHub links are legal), so
+    # the ignore/allowlist patterns must match case-insensitively too.
+    return any(re.search(p, url, re.IGNORECASE) for p in patterns)
 
 
 def policy_check(files, allow_patterns, pypi_rendered=()):
@@ -329,7 +331,7 @@ def policy_check(files, allow_patterns, pypi_rendered=()):
                 continue
             if '{' in url:
                 continue
-            if any(re.search(p, url) for p in allow_patterns):
+            if any(re.search(p, url, re.IGNORECASE) for p in allow_patterns):
                 continue
             if not is_pypi and SELF_BLOB_TREE_RE.match(url):
                 # PyPI-rendered files must be absolute; everywhere else the
