@@ -15,7 +15,7 @@ from lmdeploy.pytorch.weight_loader.model_weight_loader import load_weight
 from .patch import build_model_from_hf_config
 from .siglip import SiglipVisionModel
 from .utils.cudagraph import CudaGraphMixin
-from .utils.model import DeployModelMixin
+from .utils.model import DeployModelMixin, add_language_root_rules
 
 
 class Gemma3RMSNorm(nn.Module):
@@ -123,6 +123,14 @@ class Gemma3VLInputProcessor(BaseModelInputProcessor):
 
 
 class Gemma3ForConditionalGeneration(nn.Module, CudaGraphMixin, DeployModelMixin):
+
+    @classmethod
+    def update_quant_config(cls, quant_config):
+        """Also match text-tower rules against the root-stripped spelling."""
+        quant_config = add_language_root_rules(quant_config, 'language_model.')
+        if quant_config is None or quant_config.quant_method == 'compressed-tensors':
+            return quant_config
+        return super().update_quant_config(quant_config)
 
     def __init__(self,
                  config: PretrainedConfig,

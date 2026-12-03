@@ -317,7 +317,7 @@ class InternLM2ForCausalLM(nn.Module, DeployModelMixinV1, CudaGraphMixin):
                                          bias=False,
                                          dtype=dtype,
                                          device=device,
-                                         prefix=add_prefix('lm_head', ''))
+                                         prefix=add_prefix('output', ''))
         self.lm_head = self.output
 
     def forward(

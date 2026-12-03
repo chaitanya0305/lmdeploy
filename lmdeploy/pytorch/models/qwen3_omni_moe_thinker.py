@@ -322,7 +322,8 @@ class Qwen3OmniMoeVisionPatchMerger(nn.Module):
                  config: PretrainedConfig,
                  use_postshuffle_norm=False,
                  dtype: torch.dtype = None,
-                 device: torch.device = None) -> None:
+                 device: torch.device = None,
+                 prefix: str = '') -> None:
         super().__init__()
         self.hidden_size = config.hidden_size * (config.spatial_merge_size**2)
         self.use_postshuffle_norm = use_postshuffle_norm
@@ -338,6 +339,7 @@ class Qwen3OmniMoeVisionPatchMerger(nn.Module):
                 dtype=dtype,
                 device=device,
                 is_tp=True,
+                prefix=add_prefix('mlp.0', prefix),
             ),
             nn.GELU(),
             build_rowwise_linear(
@@ -347,6 +349,7 @@ class Qwen3OmniMoeVisionPatchMerger(nn.Module):
                 dtype=dtype,
                 device=device,
                 is_tp=True,
+                prefix=add_prefix('mlp.2', prefix),
             ),
         ])
 
@@ -361,7 +364,11 @@ class Qwen3OmniMoeVisionPatchMerger(nn.Module):
 class Qwen3OmniMoeVisionEncoder(nn.Module):
     """Vision transformer."""
 
-    def __init__(self, config: PretrainedConfig, dtype: torch.dtype = None, device: torch.device = None):
+    def __init__(self,
+                 config: PretrainedConfig,
+                 dtype: torch.dtype = None,
+                 device: torch.device = None,
+                 prefix: str = ''):
         super().__init__()
         self.config = config
         self.spatial_merge_size = config.spatial_merge_size
@@ -374,17 +381,28 @@ class Qwen3OmniMoeVisionEncoder(nn.Module):
         head_dim = config.hidden_size // config.num_heads
         self.rotary_pos_emb = Qwen3VLVisionRotaryEmbedding(head_dim // 2, device=device)
 
-        self.blocks = nn.ModuleList(
-            [Qwen3VLVisionBlock(config, layer_idx, dtype=dtype, device=device) for layer_idx in range(config.depth)])
+        self.blocks = nn.ModuleList([
+            Qwen3VLVisionBlock(config,
+                               layer_idx,
+                               dtype=dtype,
+                               device=device,
+                               prefix=add_prefix(f'blocks.{layer_idx}', prefix))
+            for layer_idx in range(config.depth)
+        ])
         self.merger = Qwen3OmniMoeVisionPatchMerger(config=config,
                                                     use_postshuffle_norm=False,
                                                     dtype=dtype,
-                                                    device=device)
+                                                    device=device,
+                                                    prefix=add_prefix('merger', prefix))
 
         self.deepstack_visual_indexes = config.deepstack_visual_indexes
         self.merger_list = nn.ModuleList([
-            Qwen3OmniMoeVisionPatchMerger(config=config, use_postshuffle_norm=True, dtype=dtype, device=device)
-            for _ in range(len(config.deepstack_visual_indexes))
+            Qwen3OmniMoeVisionPatchMerger(config=config,
+                                          use_postshuffle_norm=True,
+                                          dtype=dtype,
+                                          device=device,
+                                          prefix=add_prefix(f'deepstack_merger_list.{index}', prefix))
+            for index in range(len(config.deepstack_visual_indexes))
         ])
 
     @staticmethod
@@ -547,10 +565,14 @@ class Qwen3OmniMoeThinkerForConditionalGeneration(nn.Module, DeployModelMixinV1,
             thinker_config.vision_config,
             dtype=dtype,
             device=device,
+            prefix='thinker.visual',
         )
 
         # build text model
-        self.language_model = Qwen3VLMoeTextModel(thinker_config.text_config, dtype=dtype, device=device)
+        self.language_model = Qwen3VLMoeTextModel(thinker_config.text_config,
+                                                  dtype=dtype,
+                                                  device=device,
+                                                  prefix='thinker.model')
 
         # build lm_head
         self.lm_head = build_rowwise_linear(thinker_config.text_config.hidden_size,

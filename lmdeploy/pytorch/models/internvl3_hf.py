@@ -22,7 +22,7 @@ from lmdeploy.pytorch.weight_loader.model_weight_loader import load_weight
 
 from .patch import add_prefix, build_model_from_hf_config
 from .utils.cudagraph import CudaGraphMixin
-from .utils.model import DeployModelMixinV1, vlm_model
+from .utils.model import DeployModelMixinV1, add_language_root_rules, vlm_model
 
 
 @compile_for_cuda(dynamic=True)
@@ -477,6 +477,14 @@ class InternVLMultiModalProjector(nn.Module):
 
 
 class InternVLForConditionalGeneration(nn.Module, DeployModelMixinV1, CudaGraphMixin):
+
+    @classmethod
+    def update_quant_config(cls, quant_config):
+        """Also match text-tower rules against the root-stripped spelling."""
+        quant_config = add_language_root_rules(quant_config, 'model.language_model.')
+        if quant_config is None or quant_config.quant_method == 'compressed-tensors':
+            return quant_config
+        return super().update_quant_config(quant_config)
 
     def __init__(self,
                  config: PretrainedConfig,

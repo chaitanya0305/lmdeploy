@@ -640,7 +640,7 @@ class ChatGLMModel(nn.Module):
                                                  bias=False,
                                                  dtype=dtype,
                                                  device=device,
-                                                 prefix=add_prefix('output_layer', ''))
+                                                 prefix=add_prefix('output_layer', 'transformer'))
 
         self.vision = None
         if hasattr(config, 'vision_config'):

@@ -158,7 +158,8 @@ class MiniCPMV26DecoderLayer(nn.Module):
                  config: PretrainedConfig,
                  layer_idx: int,
                  dtype: torch.dtype = None,
-                 device: torch.device = None):
+                 device: torch.device = None,
+                 prefix: str = ''):
         super().__init__()
         self.layer_idx = layer_idx
         quantization_config = getattr(config, 'quantization_config', None)
@@ -167,10 +168,10 @@ class MiniCPMV26DecoderLayer(nn.Module):
         self.self_attn = MiniCPMV26Attention(config,
                                              dtype=dtype,
                                              device=device,
-                                             prefix=f'model.layers.{layer_idx}.self_attn')
+                                             prefix=add_prefix('self_attn', prefix))
 
         # build MLP
-        self.mlp = MiniCPMV26MLP(config, dtype=dtype, device=device, prefix=f'model.layers.{layer_idx}.mlp')
+        self.mlp = MiniCPMV26MLP(config, dtype=dtype, device=device, prefix=add_prefix('mlp', prefix))
 
         # build input layer norm
         self.input_layernorm = RMSNorm(config.hidden_size,
@@ -233,7 +234,8 @@ class MiniCPMV26Model(nn.Module):
 
         # build all decode layers
         self.layers = nn.ModuleList([
-            MiniCPMV26DecoderLayer(config, layer_idx, dtype=dtype, device=device)
+            MiniCPMV26DecoderLayer(config, layer_idx, dtype=dtype, device=device,
+                                   prefix=f'llm.model.layers.{layer_idx}')
             for layer_idx in range(config.num_hidden_layers)
         ])
 
