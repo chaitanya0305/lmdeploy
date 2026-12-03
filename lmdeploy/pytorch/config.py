@@ -1260,6 +1260,9 @@ class QuantizationConfig:
         if ignored_layers is None:
             ignored_layers = quant_config.get('ignored_layers', [])
             if not ignored_layers:
+                # HF GPTQ (and compressed-tensors) spell exclusion `ignore`.
+                ignored_layers = quant_config.get('ignore', [])
+            if not ignored_layers:
                 ignored_layers = quant_config.get('modules_to_not_convert', [])
 
         return cls(
