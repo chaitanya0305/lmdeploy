@@ -2034,6 +2034,15 @@ class BaseModelAgent:
         quant_config = self._update_quant_config(tag)
         return quant_config is None or bool(quant_config.get('sym', True))
 
+    def _abandon_update_staging(self):
+        """Discard staged ct/gptq state from a failed update transaction.
+
+        A transaction repacks whole modules, so leftovers from a failed stream must not mix with the next checkpoint's
+        tensors: abandon the staging states so the next update starts from a clean slate.
+        """
+        self._ct_normalize_state = None
+        self._gptq_normalize_state = None
+
     def _renamed_update_weights(self, weights, target, tag: str):
         """Rename one update stream for ``target``, repacking quant keys."""
         if self._load_normalize(tag):
@@ -2206,7 +2215,11 @@ class BaseModelAgent:
                 def _load_weights(weights: list[tuple[str, torch.Tensor]]):
                     if reject_reason is not None:
                         raise RuntimeError(reject_reason)
-                    self._load_updated_weight_bucket(weights, 'update_weights_from_ipc')
+                    try:
+                        self._load_updated_weight_bucket(weights, 'update_weights_from_ipc')
+                    except Exception:
+                        self._abandon_update_staging()
+                        raise
 
                 def _post_hook():
                     self._finalize_updated_weights()
@@ -2316,6 +2329,10 @@ class BaseModelAgent:
             try:
                 _apply_bucket()
             except Exception as e:
+                # A failed transaction leaves half-staged modules behind;
+                # abandon them so the next transaction cannot repack a module
+                # from two different checkpoints.
+                self._abandon_update_staging()
                 if not (request.finished and self._rl_store_versioning_enabled() and self.dist_config.world_size > 1):
                     raise
                 # Peers may already be waiting to commit. Vote even if this rank
@@ -2401,6 +2418,7 @@ class BaseModelAgent:
                 torch.cuda.empty_cache()
                 return True, 'Succeeded to update parameter online.'
             except Exception as e:
+                self._abandon_update_staging()
                 msg = (f'Failed to update parameter online: {e}. The model weights are partially updated; '
                        'please discard them and reload.')
                 logger.exception(msg)
