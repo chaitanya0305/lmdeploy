@@ -236,7 +236,12 @@ def _update_torch_dtype(config: 'ModelConfig', dtype: str, device_type: str = 'a
         # gets its clean ValueError, so a truthy non-Mapping must not turn
         # into an AttributeError here.
         config_groups = quantization_config.get('config_groups')
-        ct_weights = config_groups.get('group_0', {}).get('weights') if isinstance(config_groups, Mapping) else None
+        # Same only-entry selection as _parse_compressed_tensors_config:
+        # Ornith-style checkpoints name the group `config_group_0`.
+        ct_weights = None
+        if isinstance(config_groups, Mapping) and config_groups:
+            group = config_groups.get('group_0') or config_groups[sorted(config_groups)[0]]
+            ct_weights = group.get('weights') if isinstance(group, Mapping) else None
         if isinstance(ct_weights, Mapping) and ct_weights.get('group_size') == 128:
             # Group-128 dense linears normalize into the fp16 AWQ family at
             # load time. Group-32 checkpoints keep their dtype: the packed

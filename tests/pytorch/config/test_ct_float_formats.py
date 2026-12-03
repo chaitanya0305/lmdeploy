@@ -231,7 +231,10 @@ class TestParse:
         assert (bits, group_size, ct_format) == (8, None, 'float-quantized')
         assert ignored == ['lm_head']
 
-    def test_fp8_blocked(self):
+    def test_fp8_groupwise_rejected(self):
+        """Groupwise scales `[N, ceil(K/128)]` (strategy tensor_group/group)
+        are not the supported per-channel or 128-by-128 blocked layouts and are
+        rejected loudly before any weight is allocated."""
         config = dict(_FP8_PER_CHANNEL_CONFIG)
         config['config_groups'] = {
             'group_0': {
@@ -249,8 +252,8 @@ class TestParse:
                 },
             }
         }
-        bits, group_size, _, ct_format = _parse_compressed_tensors_config(config)
-        assert (bits, group_size, ct_format) == (8, 128, 'float-quantized')
+        with pytest.raises(ValueError, match='Unsupported groupwise float-quantized layout'):
+            _parse_compressed_tensors_config(config)
 
     def test_pack_quantized_unchanged(self):
         bits, group_size, ignored, ct_format = _parse_compressed_tensors_config(_PACK_QUANTIZED_CONFIG)
