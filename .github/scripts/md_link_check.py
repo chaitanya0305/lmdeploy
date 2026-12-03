@@ -76,7 +76,7 @@ AUTO_LINK_RE = re.compile(r'<(https?://[^>\s]+)>', re.IGNORECASE)
 BARE_URL_RE = re.compile(r'https?://(?:[A-Za-z0-9\-._~!$&\'()*+,;=:@/?#%])+', re.IGNORECASE | re.ASCII)
 # GFM also autolinks scheme-less ``www.example.com`` (rendered as
 # ``http://www.example.com``); must not be preceded by a word/domain character
-WWW_URL_RE = re.compile(r'(?<![\w@.\-])www\.(?:[A-Za-z0-9\-._~!$&\'()*+,;=:@/?#%])+', re.IGNORECASE | re.ASCII)
+WWW_URL_RE = re.compile(r'(?<![\w@.\-])www\.(?:[A-Za-z0-9\-._~!$&\'()*+,;=:@/?#%])+', re.IGNORECASE)
 REF_DEF_RE = re.compile(r'^\s{0,3}\[[^\]]+\]:\s*' + DEST_PAT + TITLE_PAT + r'\s*$')
 IMG_SRC_RE = re.compile(r'<img[^>]+src=["\']([^"\']+)["\']', re.IGNORECASE)
 # ``\shref`` rejects attribute lookalikes such as data-href / xlink:href.

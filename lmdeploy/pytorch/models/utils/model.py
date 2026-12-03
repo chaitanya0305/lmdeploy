@@ -14,21 +14,24 @@ from lmdeploy.pytorch.nn.linear import build_rowwise_linear
 from lmdeploy.vl.constants import Modality
 
 
-def add_language_root_rules(quant_config: QuantizationConfig, root: str) -> QuantizationConfig:
-    """Append root-stripped spellings of every ignore rule.
+def add_language_root_rules(quant_config: QuantizationConfig, root: str,
+                            replacement: str = '') -> QuantizationConfig:
+    """Append re-rooted spellings of every ignore rule.
 
     Wrapper checkpoints (InternVL / LLaVA / Gemma3-VL / ...) prefix the text
     tower with a root such as `language_model.` while the inner language
-    model dispatches on bare `model.layers.*` prefixes, so rules written in
-    checkpoint spelling can never match. Keeping both spellings lets each
-    side match.
+    model dispatches on its own bare prefix (`model.layers.*`), so rules
+    written in checkpoint spelling can never match. Each rule that starts
+    with ``root`` is re-registered as ``replacement + rule[len(root):]``
+    (bare stripping when ``replacement`` is empty), so both spellings are
+    known and the inner builder's spelling always matches.
     """
     if quant_config is None:
         return quant_config
     ignored = getattr(quant_config, 'ignored_layers', None)
     if not ignored:
         return quant_config
-    stripped = [rule[len(root):] for rule in ignored if rule.startswith(root)]
+    stripped = [replacement + rule[len(root):] for rule in ignored if rule.startswith(root)]
     quant_config.ignored_layers = list(dict.fromkeys(ignored + stripped))
     return quant_config
 
