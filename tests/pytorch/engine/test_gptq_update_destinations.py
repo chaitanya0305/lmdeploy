@@ -52,6 +52,7 @@ def _agent(main_format='gptq', draft_format='gptq_v2'):
     agent.model_config = SimpleNamespace(quant_config=_QuantConfig(main_format))
     agent.spec_agent = SimpleNamespace(model_config=SimpleNamespace(
         quant_config=_QuantConfig(draft_format)))
+    agent.cache_config = SimpleNamespace(kv_transfer_config=None)
     agent._ct_normalize_state = None
     agent._gptq_normalize_state = None
     return agent
