@@ -69,14 +69,18 @@ NESTED_MD_LINK_RE = re.compile(
 AUTO_LINK_RE = re.compile(r'<(https?://[^>\s]+)>', re.IGNORECASE)
 # bare autolinks are URLs, not paths: restrict to RFC 3986 characters
 # (excludes CJK punctuation/letters, emoji and other prose) — markdown link
-# destinations stay permissive because they are usually repo file paths
-BARE_URL_RE = re.compile(r'https?://(?:[A-Za-z0-9\-._~!$&\'()*+,;=:@/?#%])+', re.IGNORECASE)
+# destinations stay permissive because they are usually repo file paths.
+# re.ASCII keeps IGNORECASE from folding the four non-ASCII code points
+# (U+017F, U+0130, U+0131, U+212A) into [A-Za-z], which would over-extend a
+# match into an adjacent word.
+BARE_URL_RE = re.compile(r'https?://(?:[A-Za-z0-9\-._~!$&\'()*+,;=:@/?#%])+', re.IGNORECASE | re.ASCII)
 # GFM also autolinks scheme-less ``www.example.com`` (rendered as
 # ``http://www.example.com``); must not be preceded by a word/domain character
-WWW_URL_RE = re.compile(r'(?<![\w@.\-])www\.(?:[A-Za-z0-9\-._~!$&\'()*+,;=:@/?#%])+', re.IGNORECASE)
+WWW_URL_RE = re.compile(r'(?<![\w@.\-])www\.(?:[A-Za-z0-9\-._~!$&\'()*+,;=:@/?#%])+', re.IGNORECASE | re.ASCII)
 REF_DEF_RE = re.compile(r'^\s{0,3}\[[^\]]+\]:\s*' + DEST_PAT + TITLE_PAT + r'\s*$')
 IMG_SRC_RE = re.compile(r'<img[^>]+src=["\']([^"\']+)["\']', re.IGNORECASE)
-A_HREF_RE = re.compile(r'<a[^>]+href=["\']([^"\']+)["\']', re.IGNORECASE)
+# ``\shref`` rejects attribute lookalikes such as data-href / xlink:href.
+A_HREF_RE = re.compile(r'<a[^>]*?\shref=["\']([^"\']+)["\']', re.IGNORECASE)
 HEADING_RE = re.compile(r'^#{1,6}\s+(.*?)(?:\s+#+\s*)?$')
 
 REQUEST_TIMEOUT = 20
@@ -352,7 +356,7 @@ def local_check(files):
     for path in files:
         home = os.path.dirname(path)
         for no, url in iter_md_links(path):
-            if is_external(url) or url.startswith('mailto:'):
+            if is_external(url) or re.match(r'^(mailto:|tel:|data:|javascript:)', url):
                 continue
             base, frag = url.split('#', 1) if '#' in url else (url, '')
             base = urllib.parse.unquote(base).strip()
