@@ -1924,8 +1924,13 @@ class BaseModelAgent:
             if hasattr(self.patched_model, 'reset'):
                 self.patched_model.reset()
 
-            self.spec_agent.reset_graph_runner()
-            if self.memdecode_agent is not None:
+            # Minimal engine doubles in the unit suite carry no spec or
+            # memdecode graph machinery; dispatch defensively so hot-update
+            # finalization may reset graphs on any agent shape.
+            spec_reset = getattr(self.spec_agent, 'reset_graph_runner', None)
+            if spec_reset is not None:
+                spec_reset()
+            if getattr(self, 'memdecode_agent', None) is not None:
                 self.memdecode_agent.reset_graph_runner()
 
     def _split_updated_weights(self, weights: list[tuple[str, torch.Tensor]]):
@@ -2008,10 +2013,20 @@ class BaseModelAgent:
         for target in filter(None, [model, spec_model]):
             process_weights_after_loading(target)
             torch.cuda.synchronize()
-        self._advance_rl_store_weight_version()
-        # FusedMoE finalization may replace Parameter objects, so captured
-        # graphs must not retain pointers to the previous weights.
+        # FusedMoE finalization may replace Parameter objects, and TurboMind
+        # repacking closes the native allocations that captured graphs still
+        # reference, so graphs must be dropped and recaptured before the
+        # next replay.
         self.reset_graph_runner()
+
+    def _advance_version_and_warmup(self):
+        """Publish the RL Store weight version, then refresh PCG warmup.
+
+        Only the engine-owned update channels (checkpoint-engine IPC and the
+        NCCL distributed flow) publish here; ``update_params`` commits the
+        request's version once at its tail instead.
+        """
+        self._advance_rl_store_weight_version()
         # PCG serving never captures missing plans. An active PCG runner must
         # be refreshed here; a sleeping runner has no cache arena and is
         # warmed by KV-cache wakeup instead.
@@ -2088,6 +2103,7 @@ class BaseModelAgent:
 
                 def _post_hook():
                     self._finalize_updated_weights()
+                    self._advance_version_and_warmup()
 
                 worker.update_weights_from_ipc(
                     self._checkpoint_engine_zmq_ctx,
@@ -2273,6 +2289,7 @@ class BaseModelAgent:
 
                 if request.finished:
                     self._finalize_updated_weights()
+                    self._advance_version_and_warmup()
 
                 torch.cuda.empty_cache()
                 return True, 'Succeeded to update parameter online.'
