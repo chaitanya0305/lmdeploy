@@ -245,11 +245,14 @@ struct Config_MXF4 {
 
 // NVFP4: E2M1 codes as the packed A operand with per-group-16 half scales.
 // Identical orientation to `Config_MXF4` (weights packed on A, activations on
-// B), but the scales are 16-bit floats (global scale pre-folded on the Python
-// side), so the UV operand widens from uint8 (e8m0) to uint16 (half) and the
-// K-group size shrinks from 32 to 16. Compute type is `half`: the fragment
-// dequant (`Transform_HMMA_16816::dequant`) reads uint16 scales as half iff
-// the fragments are half.
+// B), but the scales are 16-bit floats widened from the raw e4m3 checkpoint
+// scales on the Python side, while the per-tensor global scale travels
+// separately (fp32 reciprocal) and is applied in the GEMM epilogue multiply
+// -- it is NOT pre-folded into the scales. The UV operand widens from uint8
+// (e8m0) to uint16 (half) and the K-group size shrinks from 32 to 16.
+// Compute type is `half`: the fragment dequant
+// (`Transform_HMMA_16816::dequant`) reads uint16 scales as half iff the
+// fragments are half.
 template<class Arch, class T>
 struct Config_NVFP4 {
     template<class Config_,
