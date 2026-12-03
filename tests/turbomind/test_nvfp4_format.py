@@ -123,8 +123,12 @@ def test_nvfp4_finalize_rejects_gs_less_bundle_loudly():
         fmt.finalize(garbage)
 
     zero = dict(tensors, global_scale=torch.zeros((1, ), dtype=torch.float32))
-    with pytest.raises(ValueError, match='non-zero'):
+    with pytest.raises(ValueError, match='positive divisor'):
         fmt.finalize(zero)
+
+    negative = dict(tensors, global_scale=torch.full((1, ), -0.5, dtype=torch.float32))
+    with pytest.raises(ValueError, match='positive divisor'):
+        fmt.finalize(negative)
 
     subnormal = dict(tensors, global_scale=torch.tensor([1e-45], dtype=torch.float32))
     with pytest.raises(ValueError, match='reciprocal.*not finite'):
