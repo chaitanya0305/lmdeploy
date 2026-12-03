@@ -134,10 +134,13 @@ void PackQParams(LinearWeight& linear, const LayoutConverter& convert, QuantDesc
         TM_CUDA_CHECK(cudaMemcpyAsync(
             tmp_q.raw_data(), linear.scales.raw_data(), linear.scales.byte_size(), cudaMemcpyDefault, stream));
         if (linear.scales.dtype() == kHalf) {
-            // Half-scale formats (e.g. the W4A16 AWQ lane) keep their 16-bit
-            // scale container as-is. NVFP4 is not one of them: it arrives with
-            // raw e4m3 scales (handled below) plus a global scale consumed in
-            // the epilogue.
+            // Half-scale formats keep their 16-bit scale container as-is.
+            // This IS the NVFP4 runtime path: the python bridge widens the
+            // raw e4m3 checkpoint scales to half before pack(), and PackQParams
+            // sees kHalf -> scale_type = kUint16 (matching
+            // GetImpl<..., uint16_t, uint16_t>). A kFloat4_e2m1 source that
+            // somehow still carries kUint8 scales would take the branch below
+            // and produce the wrong container.
             scale_type = kUint16;
         }
         else {
