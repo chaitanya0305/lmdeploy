@@ -179,10 +179,10 @@ def new_gptq_normalize_state() -> dict:
     state passed this way does NOT flush or validate at the end of a single
     stream.
     """
-    return {'staged': {}, 'converted': set()}
+    return {'staged': {}, 'converted': set(), 'g_idx_runs': {}, 'group_counts': {}}
 
 
-def _gptq_convert_one(prefix, shard, checkpoint_format='gptq', sym=True):
+def _gptq_convert_one(prefix, shard, checkpoint_format='gptq', sym=True, g_idx_run: int | None = None):
     """Decide the layout of one module and emit canonical AWQ tensors."""
     from lmdeploy.turbomind import gptq_repack
 
@@ -193,6 +193,16 @@ def _gptq_convert_one(prefix, shard, checkpoint_format='gptq', sym=True):
         raise ValueError(
             f'Cannot classify quant tensors at prefix {prefix!r}: qweight {tuple(qw.shape)} vs scales '
             f'{tuple(sc.shape)}; neither the GPTQ nor the AWQ pack geometry matches.')
+    if is_gptq and g_idx_run is not None:
+        # The checkpoint shipped its identity group index. A run length that
+        # disagrees with the scale-row count would repack with the wrong
+        # grouping — the same silent-corruption class as a missing qzeros.
+        k = qw.shape[0] * 8
+        g = sc.shape[0]
+        if k // g_idx_run != g:
+            raise ValueError(
+                f'{prefix}: g_idx run length {g_idx_run} implies {k // g_idx_run} groups, '
+                f'but scales carry {g} rows; the checkpoint grouping is inconsistent.')
     if is_awq:
         for s in _GPTQ_SUFFIXES:
             if s in shard:
@@ -203,7 +213,8 @@ def _gptq_convert_one(prefix, shard, checkpoint_format='gptq', sym=True):
         yield f'{prefix}{s}', t
 
 
-def _gptq_flush_staged(staged, converted, keep, checkpoint_format='gptq', sym=True):
+def _gptq_flush_staged(staged, converted, keep, checkpoint_format='gptq', sym=True,
+                       g_idx_runs: dict | None = None):
     """Flush every staged module except ``keep``; raise on strays."""
     for prefix, shard in list(staged.items()):
         if prefix == keep:
@@ -213,7 +224,8 @@ def _gptq_flush_staged(staged, converted, keep, checkpoint_format='gptq', sym=Tr
                              'check the checkpoint integrity.')
         staged.pop(prefix)
         converted.add(prefix)
-        yield from _gptq_convert_one(prefix, shard, checkpoint_format, sym)
+        run_len = g_idx_runs.pop(prefix, None) if g_idx_runs is not None else None
+        yield from _gptq_convert_one(prefix, shard, checkpoint_format, sym, run_len)
 
 
 def finalize_gptq_weights(state: dict, checkpoint_format: str = 'gptq', sym: bool = True):
@@ -226,7 +238,8 @@ def finalize_gptq_weights(state: dict, checkpoint_format: str = 'gptq', sym: boo
     what triggers the stray validation.
     """
     yield from _gptq_flush_staged(state['staged'], state['converted'], keep=None,
-                                  checkpoint_format=checkpoint_format, sym=sym)
+                                  checkpoint_format=checkpoint_format, sym=sym,
+                                  g_idx_runs=state.setdefault('g_idx_runs', {}))
 
 
 def normalize_gptq_weights(iterator,
@@ -265,18 +278,30 @@ def normalize_gptq_weights(iterator,
         owns_state = False
     staged = state['staged']
     converted = state['converted']
+    g_idx_runs = state.setdefault('g_idx_runs', {})
+    group_counts = state.setdefault('group_counts', {})
     from lmdeploy.turbomind import gptq_repack
-    from lmdeploy.turbomind.gptq_repack import _is_sequential_g_idx
+    from lmdeploy.turbomind.gptq_repack import sequential_g_idx_run_len
 
     for name, tensor in iterator:
         if name.endswith('g_idx'):
             # AutoGPTQ ships an identity group-index buffer even without
             # act-order; consume it. A reordered mapping is real act-order
             # and cannot be served by the AWQ layout.
-            if _is_sequential_g_idx(tensor):
-                continue
-            raise ValueError(f'{name}: desc_act (act-order) GPTQ checkpoints are not supported; '
-                             're-quantize the checkpoint without desc_act.')
+            run_len = sequential_g_idx_run_len(tensor)
+            if run_len is None:
+                raise ValueError(f'{name}: desc_act (act-order) GPTQ checkpoints are not supported; '
+                                 're-quantize the checkpoint without desc_act.')
+            prefix = name[:-len('g_idx')]
+            g_idx_runs[prefix] = run_len
+            recorded = group_counts.get(prefix)
+            if recorded is not None and recorded[0] // run_len != recorded[1]:
+                # The module converted before its g_idx arrived; the staged
+                # tensors are already wrong, so fail instead of half-loading.
+                raise ValueError(
+                    f'{name}: g_idx run length {run_len} implies {recorded[0] // run_len} groups, '
+                    f'but scales carry {recorded[1]} rows; the checkpoint grouping is inconsistent.')
+            continue
         suffix = next((s for s in _GPTQ_SUFFIXES if name.endswith(s)), None)
         if suffix is None:
             yield name, tensor
@@ -299,10 +324,14 @@ def normalize_gptq_weights(iterator,
         if len(shard) == len(_GPTQ_SUFFIXES):
             staged.pop(prefix)
             converted.add(prefix)
-            yield from _gptq_convert_one(prefix, shard, checkpoint_format, sym)
+            # Remember the geometry so a later g_idx can be cross-checked.
+            group_counts[prefix] = (shard['qweight'].shape[0] * 8, shard['scales'].shape[0])
+            run_len = g_idx_runs.pop(prefix, None)
+            yield from _gptq_convert_one(prefix, shard, checkpoint_format, sym, run_len)
     if owns_state:
         yield from _gptq_flush_staged(staged, converted, keep=None,
-                                      checkpoint_format=checkpoint_format, sym=sym)
+                                      checkpoint_format=checkpoint_format, sym=sym,
+                                      g_idx_runs=g_idx_runs)
 
 
 def _get_weight_type(model_path: str, use_safetensors: bool = None):

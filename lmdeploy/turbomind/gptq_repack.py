@@ -42,8 +42,8 @@ import torch
 from .ct_repack import AWQ_NIBBLE_ORDER, AWQ_SYMMETRIC_QZEROS_WORD, unpack_u4_lsb
 
 
-def _is_sequential_g_idx(tensor: torch.Tensor) -> bool:
-    """Whether a ``g_idx`` buffer maps groups in identity order.
+def sequential_g_idx_run_len(tensor: torch.Tensor) -> int | None:
+    """The identity group-index run length of a ``g_idx`` buffer, or None.
 
     AutoGPTQ registers ``arange(K) // group_size`` even without act-order,
     so ``K`` equally sized, consecutive group runs starting at zero are the
@@ -51,7 +51,7 @@ def _is_sequential_g_idx(tensor: torch.Tensor) -> bool:
     Anything else is real act-order reordering.
     """
     if tensor.numel() == 0 or tensor.ndim != 1:
-        return False
+        return None
     flat = tensor.flatten().long().cpu()
     nonzero = torch.nonzero(flat)
     # The run length is the index of the first nonzero group index (numel
@@ -59,8 +59,16 @@ def _is_sequential_g_idx(tensor: torch.Tensor) -> bool:
     # the identity mapping at all.
     run_len = int(nonzero[0].item()) if nonzero.numel() > 0 else flat.numel()
     if run_len == 0 or flat.numel() % run_len != 0:
-        return False
-    return bool((flat == torch.arange(flat.numel(), device=flat.device) // run_len).all())
+        return None
+    if not bool((flat == torch.arange(flat.numel(), device=flat.device) // run_len).all()):
+        return None
+    return run_len
+
+
+def _is_sequential_g_idx(tensor: torch.Tensor) -> bool:
+    """Whether a ``g_idx`` buffer maps groups in identity order."""
+    return sequential_g_idx_run_len(tensor) is not None
+
 
 V2_SYMMETRIC_QZEROS_WORD = -2004318072  # 0x88888888 as a signed int32
 GROUP_SIZE = 128

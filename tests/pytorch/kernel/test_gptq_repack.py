@@ -787,3 +787,50 @@ def test_loader_flushes_leftover_through_rename_pipeline():
     reference = dict(normalize_gptq_weights(iter(gptq)))
     for name in ('layers.0.mlp.qweight', 'layers.0.mlp.scales', 'layers.0.mlp.qzeros'):
         assert torch.equal(by_name[f'renamed.{name}'], reference[name]), name
+
+
+def _g_idx(num_groups, run_len):
+    return torch.arange(num_groups * run_len, dtype=torch.int64) // run_len
+
+
+def _mismatch_shard():
+    """K=256 with two 128-wide scale rows: only a run of 128 is consistent."""
+    n, k = 64, 256
+    return [
+        ('m.qweight', torch.zeros((k // 8, n), dtype=torch.int32)),
+        ('m.scales', torch.ones((2, n))),
+        ('m.qzeros', torch.zeros((2, n // 8), dtype=torch.int32)),
+    ]
+
+
+def test_normalizer_rejects_g_idx_run_length_mismatch():
+    """A sequential g_idx whose runs disagree with the scale rows must not
+    repack under the scale-row grouping — silent numeric corruption."""
+    from lmdeploy.pytorch.weight_loader.model_weight_loader import normalize_gptq_weights
+
+    stream = [('m.g_idx', _g_idx(4, 64))] + _mismatch_shard()
+    with pytest.raises(ValueError, match='g_idx run length 64'):
+        list(normalize_gptq_weights(iter(stream)))
+
+
+def test_normalizer_rejects_late_g_idx_run_length_mismatch():
+    """Same check when g_idx trails the quant tensors across stream calls."""
+    from lmdeploy.pytorch.weight_loader.model_weight_loader import (
+        new_gptq_normalize_state,
+        normalize_gptq_weights,
+    )
+
+    state = new_gptq_normalize_state()
+    list(normalize_gptq_weights(iter(_mismatch_shard()), state=state))
+
+    late = [('m.g_idx', _g_idx(4, 64))]
+    with pytest.raises(ValueError, match='grouping is inconsistent'):
+        list(normalize_gptq_weights(iter(late), state=state))
+
+
+def test_normalizer_accepts_consistent_g_idx_run_length():
+    from lmdeploy.pytorch.weight_loader.model_weight_loader import normalize_gptq_weights
+
+    stream = [('m.g_idx', _g_idx(2, 128))] + _mismatch_shard()
+    out = dict(normalize_gptq_weights(iter(stream)))
+    assert 'm.qweight' in out
