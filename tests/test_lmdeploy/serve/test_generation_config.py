@@ -360,3 +360,34 @@ def test_completion_request_sampling_merge():
     gen_config = build_generation_config(request, {'temperature': 0.9})
     assert gen_config.temperature == 0.9
     assert gen_config.top_k == _DEFAULTS.top_k
+
+
+class _StopWordTokenizer:
+    eos_token_id = 2
+
+    def indexes_containing_token(self, word):
+        return {'<|im_end|>': [92542], '<|action_end|>': [92541], '\n\n': [364]}[word]
+
+
+@pytest.mark.parametrize('gen_config, request_ids', [
+    (GenerationConfig(), []),
+    (GenerationConfig(stop_words=['\n\n']), [364]),
+    (GenerationConfig(stop_token_ids=[7]), [7]),
+    (GenerationConfig(stop_words=['\n\n'], stop_token_ids=[7]), [364, 7]),
+])
+def test_request_stop_words_keep_chat_template_stop_words(gen_config, request_ids):
+    """A request ``stop`` must not drop the chat template's end-of-turn stop
+    words (e.g. a custom ``--chat-template`` with ``stop_words``)."""
+    from lmdeploy.serve.core.async_engine import AsyncEngine
+
+    engine = AsyncEngine.__new__(AsyncEngine)
+    engine.tokenizer = _StopWordTokenizer()
+    engine.stop_words = [92542, 92541]  # from ChatTemplateConfig(stop_words=['<|im_end|>', '<|action_end|>'])
+    engine.hf_gen_cfg = {'eos_token_id': 2}
+    engine.session_len = 128
+
+    resolved = engine._determine_gen_config([1, 2, 3], gen_config)
+
+    assert sorted(resolved.stop_token_ids) == sorted({2, 92541, 92542, *request_ids})
+    # The caller's config is not modified.
+    assert gen_config.stop_token_ids in (None, [7])
